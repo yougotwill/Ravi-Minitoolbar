@@ -109,6 +109,17 @@ The shipped solution keeps the titled window and makes the strip invisible:
   it). With a tall control the text looks glued to the top. Two working
   mitigations: keep the control height snug around the text, and scale
   the font up so the slack is small (`L_FONT = 14` in large mode).
+- **Order matters for darwin layout overrides.** The platform `if
+  sys.platform == "darwin":` block must come *after* every unconditional
+  base definition it touches — an override placed mid-block got clobbered
+  by the base `L_*` assignments that followed it and became dead code
+  (the size text sat wrong in large icon mode for a whole release).
+  Grep the module for later re-assignments whenever you add overrides.
+- **The font picker needs its own scale on top of `_FONT_SCALE`.** The
+  popup's text was tuned against Windows sizes; even after the 96/72 DPI
+  factor it reads small on the Mac, so `FontPicker.fh()` multiplies in
+  `MAC_PICKER_SCALE = 1.25` (darwin only) and the picker rows grow from
+  26 to 28 appfont units.
 - Layout metrics (appfont units) convert correctly via
   `convertSizeToPixel(..., APPFONT)` — scale factors came out as
   (2.15, 2.00) on a Retina Mac; do not "fix" them.
