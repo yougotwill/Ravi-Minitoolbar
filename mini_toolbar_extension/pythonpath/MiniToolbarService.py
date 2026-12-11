@@ -107,7 +107,7 @@ if sys.platform == "darwin":
     # subedit inset; the ComboBox model rejects VerticalAlign (the
     # Edit model accepts it and self-centres). Match each mode's field
     # centre to the drawn text centre: 13 units for 11 pt, 14 for 14 pt.
-    N_COMBO_H = 12
+    N_COMBO_H = 13
     L_COMBO_H = 14
     # Symmetric shrink: the blended title strip (~32px) sits above the
     # content and a matching pad is added below, so the control row can
