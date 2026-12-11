@@ -166,8 +166,8 @@ THEMES = {
         "button_bg": 0xF6F7F8,
         "button_text": 0x25292D,
         # Plain fills, no outlines (user decision, r10). Light fill is
-        # #F6F7F8 (user decision, r11), same as toolbar_bg.
-        "input_bg": 0xF6F7F8,
+        # #FFFFFF (user decision, r11), brighter than toolbar_bg.
+        "input_bg": 0xFFFFFF,
         "input_text": 0x25292D,
         "active_bg": 0xD8EFDE,
         "active_text": 0x1E6534,
