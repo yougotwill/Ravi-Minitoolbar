@@ -2293,6 +2293,16 @@ class MiniToolbarExtension(
         # Left/right padding: on macOS half the strip/pad band height
         # (~16px) so the margins read consistent without over-widening.
         PAD = 8 if sys.platform == "darwin" else 4
+        # r14: the family field + arrow sit inside a rounded, bordered
+        # backdrop FP units larger on every side. FW is its total width.
+        FP = 2
+        FW = CW + 2 * FP
+        if sys.platform == "darwin":
+            # macOS rows start at y=0 (the blended title strip is the top
+            # padding), so the frame's FP margin would fall outside the
+            # window and clip. Make room above and below the whole row.
+            YY += FP
+            DH += 2 * FP
 
         smgr = self.ctx.ServiceManager
         model = smgr.createInstanceWithContext(
@@ -2315,12 +2325,12 @@ class MiniToolbarExtension(
         # Font combo
         cm = model.createInstance("com.sun.star.awt.UnoControlEditModel")
         cm.Name = "FontCombo"
-        cm.PositionX = PAD
+        cm.PositionX = PAD + FP
         cm.PositionY = YY
         cm.Width = CW - 10
         cm.Height = CH
         cm.FontHeight = FH
-        cm.Border = 0
+        cm.Border = 0  # r14: the backdrop supplies the rounded border
         cm.TabIndex = 0
         cm.Tabstop = True
         try:
@@ -2336,7 +2346,7 @@ class MiniToolbarExtension(
         model.insertByName("FontCombo", cm)
         drop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
         drop.Name, drop.Label = "FontDrop", "▾"
-        drop.PositionX, drop.PositionY = PAD + CW - 10, YY
+        drop.PositionX, drop.PositionY = PAD + FP + CW - 10, YY
         drop.Width, drop.Height = 10, CH
         drop.Tabstop = False
         drop.BackgroundColor, drop.TextColor = theme["input_bg"], theme["input_text"]
@@ -2346,7 +2356,7 @@ class MiniToolbarExtension(
         # Font Size combo
         csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
         csm.Name = "SizeCombo"
-        csm.PositionX = PAD + CW + PICKER_GAP
+        csm.PositionX = PAD + FW + PICKER_GAP
         csm.PositionY = YY
         csm.Width = CSW
         csm.Height = CH
@@ -2355,7 +2365,7 @@ class MiniToolbarExtension(
             csm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
         except Exception:
             pass  # not supported on this control model
-        csm.Border = 0
+        csm.Border = 1  # r12 experiment: native (rounded on macOS) frame
         csm.Dropdown = True
         csm.LineCount = 12
         csm.TabIndex = 1
@@ -2387,7 +2397,7 @@ class MiniToolbarExtension(
             ("Clr",  "\u2715",  ".uno:ResetAttributes", False),
             ("More", "\u2026", "menu:more", False),
         ]
-        x = PAD + CW + PICKER_GAP + CSW + GAP
+        x = PAD + FW + PICKER_GAP + CSW + GAP
         for name, label, cmd, bold in btns:
             if name in ("Bold", "Align", "Fcol"):
                 separator = model.createInstance("com.sun.star.awt.UnoControlFixedTextModel")
@@ -2399,6 +2409,20 @@ class MiniToolbarExtension(
             self._add_btn(model, name, label, x, YY, BS, cmd, FH, bold)
             x += BS + 1
         model.Width = x - 1 + PAD
+        # r14: the rounded, bordered frame around the family field + arrow is
+        # painted into the dialog's own background image, so it is always
+        # under every control (a separate backdrop control lost the stacking
+        # order on repaint and hid the field).
+        try:
+            W, H = int(model.Width), int(model.Height)
+            graphic = self._graphic(
+                ("ToolbarBg", W, H, FW, CH, FP, theme["toolbar_bg"], theme["input_bg"], theme["border"], PAD, YY),
+                lambda: _visuals.toolbar_bg_svg(W, H, theme["toolbar_bg"], theme["input_bg"], theme["border"],
+                                                PAD, YY - FP, FW, CH + 2 * FP, 4))
+            model.Graphic = graphic
+            model.ImageScaleMode = 2  # com.sun.star.awt.ImageScaleMode.ANISOTROPIC
+        except Exception:
+            log("Toolbar background artwork unavailable")
 
         tk = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", self.ctx)
         self.dialog.createPeer(tk, None)

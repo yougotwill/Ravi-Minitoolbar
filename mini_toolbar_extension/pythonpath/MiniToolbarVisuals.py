@@ -45,6 +45,18 @@ def button_svg(name, foreground, background, pixels, marker=None, outline=None):
             f'<g transform="translate(5 4) scale(.9167)">{indicator}</g></svg>').encode('utf-8')
 
 
+def toolbar_bg_svg(width, height, strip, fill, border, fx, fy, fw, fh, radius):
+    """Toolbar background (all in dialog units) with a rounded, bordered
+    frame for the font field. Drawn as the dialog's own background so it is
+    always beneath every control."""
+    k = 8  # raster oversampling; the dialog scales the graphic to fit
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width * k}" height="{height * k}" '
+            f'viewBox="0 0 {width} {height}">'
+            f'<rect width="{width}" height="{height}" fill="#{strip:06x}"/>'
+            f'<rect x="{fx + .25}" y="{fy + .25}" width="{fw - .5}" height="{fh - .5}" rx="{radius}" '
+            f'fill="#{fill:06x}" stroke="#{border:06x}" stroke-width=".5"/></svg>').encode('utf-8')
+
+
 def swatch_svg(color, border, background, pixels):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{pixels}" height="{pixels}" viewBox="0 0 24 24">'
             f'<rect width="24" height="24" fill="#{background:06x}"/>'
