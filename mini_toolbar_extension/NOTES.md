@@ -102,6 +102,13 @@ The shipped solution keeps the titled window and makes the strip invisible:
 
 ## Fonts and DPI
 
+- **The extension palette mirrors the website simulator CSS.** THEMES in
+  MiniToolbarService.py is sourced from website/simulator.css (the
+  `--sim-*` variables plus the `.sim-light` overrides), including the
+  `muted` placeholder grey and the white input boxes; when the demo
+  changes, update THEMES to match. The picker's search field is themed
+  (`toolbar_bg`/`button_text`), not a white box — only the toolbar
+  fields are.
 - **VCL renders `FontHeight` at the device DPI: 96 px/inch on Windows,
   72 points/inch on macOS.** The same pt value yields 25% smaller text on
   a Mac. Scale font sizes by 96/72 (`_FONT_SCALE`).
