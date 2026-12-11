@@ -440,26 +440,14 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             HelpText=self.tr(0))
         for row in range(self.ROWS):
             # The row IS the preview: VCL draws the font name in that font.
+            # No scrollbar: the list scrolls by wheel and keyboard; the
+            # rows span the full width the bar used to occupy.
             y = 26 + row * self.ROW_HEIGHT
             add("Edit", f"FontRow{row}", 4, y,
-                172, 17 if sys.platform == "darwin" else 16,
+                180, 17 if sys.platform == "darwin" else 16,
                 Border=0, ReadOnly=True, FontHeight=self.fh(12), Align=0, Tabstop=True, TabIndex=row + 1,
                 VerticalAlign=1,
                 BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"])
-        # Themed scrollbar (not a custom one): the track melts into the
-        # popup surface and the thumb reads as a slim grey. macOS VCL may
-        # ignore these model properties — read the model back so the
-        # debug log records what actually stuck.
-        add("ScrollBar", "FontScroll", 179, 26, 5, self.ROWS * self.ROW_HEIGHT,
-            Orientation=1, ScrollValueMin=0, LineIncrement=1, BlockIncrement=self.ROWS,
-            VisibleSize=self.ROWS, Tabstop=False,
-            BackgroundColor=theme["toolbar_bg"], SymbolColor=theme["muted"])
-        try:
-            sm = model.getByName("FontScroll")
-            self.owner._dbg(f"font scrollbar props bg={int(sm.BackgroundColor):06X} "
-                            f"symbol={int(sm.SymbolColor):06X}")
-        except Exception:
-            self.owner._dbg("font scrollbar props unsupported")
         dialog = self.create("com.sun.star.awt.UnoControlDialog")
         dialog.setModel(model)
         try:
@@ -471,7 +459,6 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                 search.getPeer().setProperty("AccessibleName", self.tr(0))
             except Exception:
                 pass
-            dialog.getControl("FontScroll").addAdjustmentListener(self)
             for row in range(self.ROWS):
                 button = dialog.getControl(f"FontRow{row}")
                 button.addMouseListener(self)
@@ -602,12 +589,6 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                     button.getPeer().setProperty("AccessibleName", font)
                 except Exception:
                     pass
-            scroll = self.dialog.getControl("FontScroll").getModel()
-            self.owner._set_model_values(scroll, {
-                "ScrollValueMax": max(self.ROWS, len(self.filtered)),
-                "VisibleSize": self.ROWS, "ScrollValue": self.top,
-                "Enabled": len(self.filtered) > self.ROWS,
-            })
         finally:
             self.rendering = False
 
