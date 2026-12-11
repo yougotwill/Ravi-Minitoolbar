@@ -1478,9 +1478,43 @@ class MiniToolbarExtension(
         if p:
             self._last_cursor_source = "win32"
             return p
+        p = self._macos_cursor_point()
+        if p:
+            self._last_cursor_source = "cg_cursor"
+            return p
         # Local event coordinates must never masquerade as screen coordinates.
         self._last_cursor_source = "unknown"
         return Point(-1, -1)
+
+    def _macos_cursor_point(self):
+        """Global cursor position in top-left screen points via CoreGraphics."""
+        if sys.platform != "darwin":
+            return None
+        try:
+            import ctypes
+            import ctypes.util
+
+            class CGPoint(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+            cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics"))
+            cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+            cg.CGEventCreate.restype = ctypes.c_void_p
+            cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+            cg.CGEventGetLocation.restype = CGPoint
+            cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+            event = ctypes.c_void_p(cg.CGEventCreate(None))
+            if not event:
+                return None
+            try:
+                point = cg.CGEventGetLocation(event)
+                if point.x <= -1e9 or point.y <= -1e9:
+                    return None
+                return Point(int(point.x), int(point.y))
+            finally:
+                cf.CFRelease(event)
+        except Exception:
+            return None
 
     def _event_hwnd_screen_point(self, event):
         if not sys.platform.startswith("win"):
@@ -2045,6 +2079,17 @@ class MiniToolbarExtension(
             native_origin = origin is not None
             if origin is None:
                 origin = self._screen_origin(root)
+            if origin is None and sys.platform == "darwin":
+                # macOS: window peers expose no a11y context and no native
+                # handle, so neither origin path above can work. The
+                # top-level container window does report absolute screen
+                # points from getPosSize (probe-verified); children stay
+                # parent-relative, which is what the walk below expects.
+                try:
+                    p = root.getPosSize()
+                    origin = Point(p.X, p.Y)
+                except Exception:
+                    origin = None
             if origin is None:
                 return None
             root_size = root.getPosSize()
