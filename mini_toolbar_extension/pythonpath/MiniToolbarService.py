@@ -1710,17 +1710,16 @@ class MiniToolbarExtension(
             sw, sh = self._scr_w(), self._scr_h()
             target = self._clamp(target, frame, sw, sh, avoid_selection=True)
             visible = self.dialog.isVisible()
-            if not visible or not self._chrome_done:
-                self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
             self._position_dialog(self.dialog, target, sw, sh)
             if not visible:
                 self.dialog.setVisible(True)
-                # VCL can refresh native styles while showing a reused peer.
-                # Reapply its frame without activating it or dismissing menus.
-                self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
                 self._position_dialog(self.dialog, target, sw, sh)
-            if not visible:
                 frame.getComponentWindow().setFocus()
+            # Chrome LAST: VCL reasserts its native window style when the
+            # document takes focus back (windowDidResignMain), so applying
+            # after that wins the event turn.
+            if not visible or not self._chrome_done:
+                self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
             if DEBUG_LOGGING:
                 log(f"POS show source={source} anchor={self._selection_anchor_rect} "
                     f"bounds={self._placement_bounds} final={self._fmt_pt(target)} size=({sw},{sh})")
@@ -3076,6 +3075,8 @@ class MiniToolbarExtension(
     # ── Remove chrome (Win32) ───────────────────────────────────────
     def _remove_chrome(self, dialog, w, h):
         if not sys.platform.startswith("win"):
+            if sys.platform == "darwin":
+                return self._remove_chrome_mac(dialog, w, h)
             return True
         handle = self._get_handle(dialog)
         if not handle:
@@ -3154,6 +3155,177 @@ class MiniToolbarExtension(
         """Debug-gated diagnostics usable from the sibling helper modules."""
         if DEBUG_LOGGING:
             log(f"DIAG: {msg}")
+
+    def _remove_chrome_mac(self, dialog, w, h):
+        """Strip the native title bar from the dialog's NSWindow (macOS).
+
+        UNO peers expose no native window handle on macOS, so the NSWindow
+        is located by iterating NSApplication's windows and matching the
+        dialog's title. The window keeps its shadow; the
+        full-size-content-view mask hides the title bar while the dialog
+        stays able to take keyboard focus.
+        """
+        try:
+            import ctypes
+            import ctypes.util
+            cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+            objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+
+            # objc_msgSend is variadic; ctypes shares one _FuncPtr per symbol,
+            # so configure its signature per invocation.
+            send = objc.objc_msgSend
+
+            def call(restype, argtypes, *args):
+                send.restype = restype
+                send.argtypes = argtypes
+                return send(*args)
+
+            VP, LG, BL = ctypes.c_void_p, ctypes.c_long, ctypes.c_bool
+            # Pointer-returning functions need explicit c_void_p restypes;
+            # ctypes otherwise truncates 64-bit pointers to 32-bit ints.
+            objc.objc_getClass.restype = VP
+            objc.objc_getClass.argtypes = [ctypes.c_char_p]
+            objc.object_getClassName.restype = ctypes.c_char_p
+            objc.object_getClassName.argtypes = [VP]
+            cf.CFStringGetCString.restype = BL
+            cf.CFStringGetCString.argtypes = [VP, ctypes.c_char_p, LG, ctypes.c_uint32]
+            sel = objc.sel_getUid
+            sel.restype = VP
+            sel.argtypes = [ctypes.c_char_p]
+
+            def sel_(name):
+                return ctypes.c_void_p(sel(name))
+
+            try:
+                title = dialog.getModel().Title
+            except Exception:
+                title = ""
+            if not title:
+                if DEBUG_LOGGING:
+                    log(f"Chrome mac: empty title for dialog {dialog}")
+                return False
+            cls = objc.objc_getClass(b"NSApplication")
+            app = call(VP, [VP, VP], cls, sel_(b"sharedApplication"))
+            if not app:
+                if DEBUG_LOGGING:
+                    log("Chrome mac: no NSApplication")
+                return False
+            windows = call(VP, [VP, VP], app, sel_(b"windows"))
+            if not windows:
+                if DEBUG_LOGGING:
+                    log("Chrome mac: no windows list")
+                return False
+            window = None
+            count = call(LG, [VP, VP], windows, sel_(b"count"))
+            for i in range(count):
+                cand = call(VP, [VP, VP, LG], windows, sel_(b"objectAtIndex:"), i)
+                if not cand:
+                    continue
+                title_str = call(VP, [VP, VP], cand, sel_(b"title"))
+                buf = ctypes.create_string_buffer(256)
+                if (title_str and cf.CFStringGetCString(
+                        ctypes.c_void_p(title_str), buf, 256, 0x08000100)
+                        and buf.value.decode("utf-8", "replace") == title):
+                    window = cand
+                    break
+            if not window:
+                if DEBUG_LOGGING:
+                    log(f"Chrome mac: no NSWindow titled {title!r} among {count}")
+                return False
+            # Borderless is unsafe with VCL-managed windows (AppKit state
+            # corruption), so keep the titled window but merge the title
+            # bar into the content area and hide its buttons.
+            call(None, [VP, VP, LG], window, sel_(b"setStyleMask:"),
+                 call(LG, [VP, VP], window, sel_(b"styleMask")) | 0x80)
+            mask_now = call(LG, [VP, VP], window, sel_(b"styleMask"))
+            call(None, [VP, VP, BL], window, sel_(b"setTitlebarAppearsTransparent:"), True)
+            call(None, [VP, VP, LG], window, sel_(b"setTitleVisibility:"), 1)
+            # Hide the traffic-light buttons the mask leaves floating.
+            for button in (0, 1, 2):  # close, miniaturize, zoom
+                btn = call(VP, [VP, VP, LG], window, sel_(b"standardWindowButton:"), button)
+                if btn:
+                    call(None, [VP, VP, BL], btn, sel_(b"setHidden:"), True)
+            # Float above the document without joining Spaces behavior changes.
+            call(None, [VP, VP, LG], window, sel_(b"setLevel:"), 3)  # NSFloatingWindowLevel
+            # VCL re-lays out its content view, so the full-size mask alone
+            # may leave the title-bar strip visible. When the mask verifiably
+            # took effect, shrink the window frame over the title-bar area:
+            # same bottom edge, height reduced by the measured titlebar.
+            if not (mask_now & 0x80):
+                # VCL overrides setStyleMask on its windows, so the title
+                # bar cannot be merged into the content. Blend it instead:
+                # paint the window background with the toolbar color so the
+                # strip renders as toolbar padding rather than chrome.
+                try:
+                    import ctypes.util
+                    ctypes.cdll.LoadLibrary(ctypes.util.find_library("AppKit"))
+                    bg = self._theme().get("toolbar_bg", 0x20242B)
+                    red = float((bg >> 16) & 0xFF) / 255.0
+                    green = float((bg >> 8) & 0xFF) / 255.0
+                    blue = float(bg & 0xFF) / 255.0
+                    VPc = ctypes.c_void_p
+                    # objc_getClass must be the configured symbol on libobjc;
+                    # AppKit's untyped export truncates the class pointer.
+                    # sRGB matches how VCL renders the theme colors; the
+                    # calibrated space came out slightly lighter.
+                    color = call(VPc, [VPc, VPc,
+                                       ctypes.c_double, ctypes.c_double,
+                                       ctypes.c_double, ctypes.c_double],
+                                 objc.objc_getClass(b"NSColor"),
+                                 sel_(b"colorWithSRGBRed:green:blue:alpha:"),
+                                 red, green, blue, 1.0)
+                    if color:
+                        call(None, [VPc, VPc, VPc], window,
+                             sel_(b"setBackgroundColor:"), color)
+                        if DEBUG_LOGGING:
+                            log(f"Chrome mac: window background set to #{bg:06X}")
+                except Exception:
+                    if DEBUG_LOGGING:
+                        log(f"Chrome mac bg err: {traceback.format_exc()}")
+                return True
+            import platform
+
+            class NSPoint(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+            class NSSize(ctypes.Structure):
+                _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+            class NSRect(ctypes.Structure):
+                _fields_ = [("origin", NSPoint), ("size", NSSize)]
+
+            if platform.machine() != "arm64":
+                if DEBUG_LOGGING:
+                    log("Chrome mac: frame shrink skipped (non-arm64 struct ABI)")
+                return True
+            content = call(VP, [VP, VP], window, sel_(b"contentView"))
+            if not content:
+                return True
+            wfr = call(NSRect, [VP, VP], window, sel_(b"frame"))
+            cfr = call(NSRect, [VP, VP], content, sel_(b"frame"))
+            tb = wfr.size.height - cfr.size.height
+            if DEBUG_LOGGING:
+                log(f"Chrome mac: frame=({wfr.origin.x:.0f},{wfr.origin.y:.0f},"
+                    f"{wfr.size.width:.0f},{wfr.size.height:.0f}) "
+                    f"content_h={cfr.size.height:.0f} titlebar={tb:.0f}")
+            if tb > 4:
+                # AppKit enforces minSize/contentMinSize during setFrame;
+                # lower them first or the resize raises and kills the app.
+                call(None, [VP, VP, NSSize], window, sel_(b"setMinSize:"),
+                     NSSize(1.0, 1.0))
+                call(None, [VP, VP, NSSize], window, sel_(b"setContentMinSize:"),
+                     NSSize(1.0, 1.0))
+                shrunk = NSRect(NSPoint(wfr.origin.x, wfr.origin.y),
+                                NSSize(wfr.size.width, wfr.size.height - tb))
+                call(None, [VP, VP, NSRect], window, sel_(b"setFrame:"), shrunk)
+                if DEBUG_LOGGING:
+                    cfr2 = call(NSRect, [VP, VP], content, sel_(b"frame"))
+                    log(f"Chrome mac: after shrink content_h={cfr2.size.height:.0f}")
+            return True
+        except Exception:
+            if DEBUG_LOGGING:
+                log(f"Chrome mac err: {traceback.format_exc()}")
+            return False
 
     # ── Command dispatch ────────────────────────────────────────────
     def _dispatch_cmd(self, cmd, args=(), ctrl=None):
