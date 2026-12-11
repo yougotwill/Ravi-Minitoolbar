@@ -146,8 +146,10 @@ THEMES = {
         "toolbar_bg": 0x242628,
         "button_bg": 0x242628,
         "button_text": 0xF1F2F3,
-        "input_bg": 0xFFFFFF,
-        "input_text": 0x202326,
+        # Input boxes stay DARK on the dark strip (user decision, r7):
+        # the r5 white demo boxes were reverted for the toolbar fields.
+        "input_bg": 0x2B313A,
+        "input_text": 0xE7ECF2,
         "active_bg": 0x355A3C,
         "active_text": 0xB5E7BF,
         "hover_bg": 0x383D41,
@@ -161,8 +163,8 @@ THEMES = {
         "toolbar_bg": 0xF6F7F8,
         "button_bg": 0xF6F7F8,
         "button_text": 0x25292D,
-        "input_bg": 0xFFFFFF,
-        "input_text": 0x202326,
+        "input_bg": 0xEEF1F5,
+        "input_text": 0x263244,
         "active_bg": 0xD8EFDE,
         "active_text": 0x1E6534,
         "hover_bg": 0xE7EBED,
