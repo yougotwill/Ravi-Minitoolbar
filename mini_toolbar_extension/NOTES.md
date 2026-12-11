@@ -165,7 +165,8 @@ The shipped solution keeps the titled window and makes the strip invisible:
   image control rendered with square corners and a native push button
   always draws a bevel, hence no arrow control at all: a `RegionClick`
   mouse listener on the dialog opens the picker when the tile area is
-  clicked (pixel region from `_get_scale_factors()` at click time). The
+  clicked (pixel region from `_get_scale_factors()` at click time;
+  confirmed on macOS: clicking the tile opens the font family window). The
   cost is no tooltip or hover state on the arrow. To tune the look,
   sample real pixels from a screenshot (a pure-Python PNG decode is
   enough) instead of eyeballing.
@@ -257,8 +258,9 @@ The shipped solution keeps the titled window and makes the strip invisible:
 
 ## Packaging and testing
 
-- `package_oxt.py` validates a required-file list, builds atomically, and
-  writes `website/MiniToolbar.oxt` (where the download links point).
+- `package_oxt.py` validates a required-file list and builds atomically
+  (dev builds go to `build/`; `--release` publishes to
+  `website/MiniToolbar.oxt`, where the download links point; see below).
   Keep that list in sync with `META-INF/manifest.xml` — new modules
   (`MiniToolbarActions.py`, `MiniToolbarFonts.py`, `Commands.xcu`) are
   part of it.
