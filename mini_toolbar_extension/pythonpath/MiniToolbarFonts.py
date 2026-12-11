@@ -116,7 +116,9 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
 
     # The picker's text was tuned for Windows and reads too small on
     # the Mac's 72 dpi rendering even after the DPI scale; enlarge it.
-    MAC_PICKER_SCALE = 1.25
+    # 1.5 is the user-validated size: +25% over the first 1.25 attempt,
+    # i.e. double the original Windows-tuned point sizes.
+    MAC_PICKER_SCALE = 1.5
 
     def fh(self, points):
         """Font size scaled for the platform DPI (macOS renders at 72 dpi)."""
@@ -145,8 +147,11 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.owner._set_model_values(item, values)
             model.insertByName(name, item)
 
-        add("FixedText", "SearchLabel", 5, 3, 180,
-            10 if sys.platform == "darwin" else 9, Label=self.tr(0),
+        # 16 pt in 11 units is snug (macOS text is top-anchored): the label
+        # grows to 11 units and moves up one so its 1-unit gap to the
+        # search field below survives; Windows sizes stay untouched.
+        add("FixedText", "SearchLabel", 5, 2 if sys.platform == "darwin" else 3, 180,
+            11 if sys.platform == "darwin" else 9, Label=self.tr(0),
             FontHeight=self.fh(8), TextColor=theme["button_text"])
         add("Edit", "FontSearch", 5, 14, 180, 16 if sys.platform == "darwin" else 14,
             Border=0, TabIndex=0, Tabstop=True,
