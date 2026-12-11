@@ -118,8 +118,9 @@ The shipped solution keeps the titled window and makes the strip invisible:
 - **The font picker needs its own scale on top of `_FONT_SCALE`.** The
   popup's text was tuned against Windows sizes; even after the 96/72 DPI
   factor it reads small on the Mac, so `FontPicker.fh()` multiplies in
-  `MAC_PICKER_SCALE = 1.25` (darwin only) and the picker rows grow from
-  26 to 28 appfont units.
+  `MAC_PICKER_SCALE = 1.5` (darwin only, user-validated: double the
+  Windows-tuned point sizes) and the picker rows grow from 26 to 28
+  appfont units.
 - Layout metrics (appfont units) convert correctly via
   `convertSizeToPixel(..., APPFONT)` — scale factors came out as
   (2.15, 2.00) on a Retina Mac; do not "fix" them.
@@ -145,6 +146,19 @@ The shipped solution keeps the titled window and makes the strip invisible:
   arm64 and `objc_msgSend_stret` on x86_64.
 - **Keep ctypes IMP callbacks referenced** (module-level cache) or the GC
   collects them and AppKit jumps into freed memory.
+- **A hand-built block works without pyobjc.** The NSEvent monitor handler
+  is a ctypes CFUNCTYPE plus a hand-filled Block literal. The block's isa
+  must be the *address* of `_NSConcreteGlobalBlock` — read it as
+  `ctypes.addressof(ctypes.c_void_p.in_dll(...))`; `.value` reads the
+  symbol's contents instead and crashes AppKit. flags = `BLOCK_IS_GLOBAL`
+  (1 << 28) so the runtime never copies or disposes it, and a
+  `CFUNCTYPE(c_void_p, c_void_p, c_void_p)` entry works as the invoke.
+  Proven outside LO by sorting an NSArray with a Python comparator block.
+  The monitor API lives on NSEvent, not NSApplication:
+  `+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]` /
+  `+[NSEvent removeMonitor:]`. `NSEvent.deltaY` is always in *lines* —
+  AppKit scales precise (trackpad pixel) deltas to lines itself, so
+  accumulate it directly; never divide it again.
 
 ## Packaging and testing
 
