@@ -453,9 +453,20 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                 Border=0, ReadOnly=True, FontHeight=self.fh(12), Align=0, Tabstop=True, TabIndex=row + 1,
                 VerticalAlign=1,
                 BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"])
-        add("ScrollBar", "FontScroll", 179, 26, 7, self.ROWS * self.ROW_HEIGHT,
+        # Themed scrollbar (not a custom one): the track melts into the
+        # popup surface and the thumb reads as a slim grey. macOS VCL may
+        # ignore these model properties — read the model back so the
+        # debug log records what actually stuck.
+        add("ScrollBar", "FontScroll", 179, 26, 5, self.ROWS * self.ROW_HEIGHT,
             Orientation=1, ScrollValueMin=0, LineIncrement=1, BlockIncrement=self.ROWS,
-            VisibleSize=self.ROWS, Tabstop=False)
+            VisibleSize=self.ROWS, Tabstop=False,
+            BackgroundColor=theme["toolbar_bg"], SymbolColor=theme["muted"])
+        try:
+            sm = model.getByName("FontScroll")
+            self.owner._dbg(f"font scrollbar props bg={int(sm.BackgroundColor):06X} "
+                            f"symbol={int(sm.SymbolColor):06X}")
+        except Exception:
+            self.owner._dbg("font scrollbar props unsupported")
         dialog = self.create("com.sun.star.awt.UnoControlDialog")
         dialog.setModel(model)
         try:
@@ -735,6 +746,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
 
     def disposing(self, event):
         pass
+
 
 class SizePicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListener, XFocusListener, XCallback):
     """Common-size popup for the size field, mirroring FontPicker.
