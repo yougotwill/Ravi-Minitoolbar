@@ -1,5 +1,6 @@
 """Searchable font dropdown with native, individually rendered font previews."""
 import os
+import sys
 import uno
 import unohelper
 from com.sun.star.awt import (XMouseListener, XAdjustmentListener, XKeyListener, XFocusListener,
@@ -91,7 +92,9 @@ class WheelInput:
 
 class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListener, XTextListener, XFocusListener, XCallback):
     ROWS = 7
-    ROW_HEIGHT = 26
+    # macOS combo/edit text renders top-anchored; the picker rows were
+    # tuned for Windows. Grow them slightly on darwin (see ensure_dialog).
+    ROW_HEIGHT = 28 if sys.platform == "darwin" else 26
     WIDTH = 190
 
     def __init__(self, owner):
@@ -111,9 +114,16 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
     def tr(self, index):
         return MESSAGES.get(self.owner._language(), MESSAGES["en"])[index]
 
+    # The picker's text was tuned for Windows and reads too small on
+    # the Mac's 72 dpi rendering even after the DPI scale; enlarge it.
+    MAC_PICKER_SCALE = 1.25
+
     def fh(self, points):
         """Font size scaled for the platform DPI (macOS renders at 72 dpi)."""
-        return max(6, round(points * getattr(self.owner, "_FONT_SCALE", 1.0)))
+        scale = getattr(self.owner, "_FONT_SCALE", 1.0)
+        if sys.platform == "darwin":
+            scale *= self.MAC_PICKER_SCALE
+        return max(6, round(points * scale))
 
     def create(self, name):
         return self.owner.ctx.ServiceManager.createInstanceWithContext(name, self.owner.ctx)
@@ -135,25 +145,30 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.owner._set_model_values(item, values)
             model.insertByName(name, item)
 
-        add("FixedText", "SearchLabel", 5, 3, 180, 9, Label=self.tr(0),
+        add("FixedText", "SearchLabel", 5, 3, 180,
+            10 if sys.platform == "darwin" else 9, Label=self.tr(0),
             FontHeight=self.fh(8), TextColor=theme["button_text"])
-        add("Edit", "FontSearch", 5, 14, 180, 14, Border=0, TabIndex=0, Tabstop=True,
+        add("Edit", "FontSearch", 5, 14, 180, 16 if sys.platform == "darwin" else 14,
+            Border=0, TabIndex=0, Tabstop=True,
             FontHeight=self.fh(9), BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
             HelpText=self.tr(0))
         for row in range(self.ROWS):
             y = 32 + row * self.ROW_HEIGHT
             # Keep the name readable even for symbol fonts; the larger line
             # below is drawn by VCL in the actual installed font.
-            add("FixedText", f"FontLabel{row}", 6, y, 168, 9,
+            add("FixedText", f"FontLabel{row}", 6, y, 168,
+                10 if sys.platform == "darwin" else 9,
                 FontHeight=self.fh(7), TextColor=theme["button_text"])
-            add("Edit", f"FontRow{row}", 4, y + 9, 172, 16,
+            add("Edit", f"FontRow{row}", 4, y + (10 if sys.platform == "darwin" else 9),
+                172, 17 if sys.platform == "darwin" else 16,
                 Border=0, ReadOnly=True, FontHeight=self.fh(12), Align=0, Tabstop=True, TabIndex=row + 1,
                 VerticalAlign=1,
                 BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"])
         add("ScrollBar", "FontScroll", 179, 32, 7, self.ROWS * self.ROW_HEIGHT,
             Orientation=1, ScrollValueMin=0, LineIncrement=1, BlockIncrement=self.ROWS,
             VisibleSize=self.ROWS, Tabstop=False)
-        add("FixedText", "FontCount", 5, model.Height - 10 - self.owner._titlebar_pad_units(), 180, 9,
+        add("FixedText", "FontCount", 5, model.Height - 10 - self.owner._titlebar_pad_units(), 180,
+            10 if sys.platform == "darwin" else 9,
             FontHeight=self.fh(7), TextColor=theme["button_text"])
         dialog = self.create("com.sun.star.awt.UnoControlDialog")
         dialog.setModel(model)
