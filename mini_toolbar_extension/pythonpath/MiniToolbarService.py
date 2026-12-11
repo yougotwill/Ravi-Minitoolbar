@@ -95,9 +95,18 @@ L_BTN = 18
 # large font scales a bit beyond the plain DPI factor to keep the text
 # vertically centered in the taller controls.
 L_FONT = 14 if sys.platform == "darwin" else 9
+L_COMBO_W = 68
+L_COMBO_H = 18
+L_Y = 5
+L_WIDTH = 349
+L_HEIGHT = 28
+L_SCR_W = 768
+L_SCR_H = 62
 if sys.platform == "darwin":
-    # VCL mac draws single-line combo text top-aligned; a snug control
-    # height makes that read as centered (see picker row geometry).
+    # VCL mac draws single-line combo text top-anchored with a fixed
+    # subedit inset; the ComboBox model rejects VerticalAlign (the
+    # Edit model accepts it and self-centres). Match each mode's field
+    # centre to the drawn text centre: 13 units for 11 pt, 14 for 14 pt.
     N_COMBO_H = 12
     L_COMBO_H = 14
     # Symmetric shrink: the blended title strip (~32px) sits above the
@@ -107,13 +116,6 @@ if sys.platform == "darwin":
     L_Y = 0
     N_HEIGHT = 14   # == N_BTN
     L_HEIGHT = 18   # == L_BTN
-L_COMBO_W = 68
-L_COMBO_H = 18
-L_Y = 5
-L_WIDTH = 349
-L_HEIGHT = 28
-L_SCR_W = 768
-L_SCR_H = 62
 
 COLOR_PALETTE = [
     0x000000, 0x434343, 0x888888, 0xCCCCCC, 0xFFFFFF, 0xFF0000,
