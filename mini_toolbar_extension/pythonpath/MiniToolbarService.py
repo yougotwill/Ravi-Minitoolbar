@@ -165,9 +165,9 @@ THEMES = {
         "toolbar_bg": 0xF6F7F8,
         "button_bg": 0xF6F7F8,
         "button_text": 0x25292D,
-        # Plain fills, no outlines (user decision, r10): the original
-        # pre-palette light input grey, restored verbatim.
-        "input_bg": 0xEEF1F5,
+        # Plain fills, no outlines (user decision, r10). Light fill is
+        # #F6F7F8 (user decision, r11), same as toolbar_bg.
+        "input_bg": 0xF6F7F8,
         "input_text": 0x25292D,
         "active_bg": 0xD8EFDE,
         "active_text": 0x1E6534,
