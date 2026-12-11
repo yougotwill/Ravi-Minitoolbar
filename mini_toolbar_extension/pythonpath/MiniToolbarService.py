@@ -1727,6 +1727,8 @@ class MiniToolbarExtension(
             if not acc:
                 acc = self._get_accessible_context(frame.getContainerWindow())
             if not acc:
+                if DEBUG_LOGGING:
+                    log("POS a11y: no accessible context on component/container window")
                 return None
             # Hit-test the active end first: usually just a handful of nodes.
             mouse_recent = self.mouse_at > 0 and time.monotonic() - self.mouse_at < RECENT_MOUSE_SECONDS
@@ -1843,13 +1845,18 @@ class MiniToolbarExtension(
         # Writer serializes cursor and visible layout bounds in the same unit.
         # Mapping these to the actual edit window includes scroll and zoom.
         try:
+            view_data = ctrl.getViewData()
             bounds = self._frame_ui_rect(ctrl.getFrame(), require_editor=True)
-            anchor = writer_view_anchor(ctrl.getViewData(), bounds, self._line_h(ctrl))
+            anchor = writer_view_anchor(view_data, bounds, self._line_h(ctrl))
+            if DEBUG_LOGGING:
+                log(f"POS view_cursor: data={view_data!r} bounds={bounds} "
+                    f"line_h={self._line_h(ctrl)} anchor={anchor}")
             if anchor is not None:
                 self._selection_anchor_rect = anchor
                 return Point(int(anchor[0] - self._half_w()), int(anchor[1] - self._scr_h() - TOOLBAR_GAP))
         except Exception:
-            pass
+            if DEBUG_LOGGING:
+                log(f"POS view_cursor err: {traceback.format_exc()}")
         # Some non-Writer controllers expose a native caret instead.
         if not sys.platform.startswith("win"):
             return None
@@ -1888,6 +1895,8 @@ class MiniToolbarExtension(
         if self.mouse_at <= 0 or time.monotonic() - self.mouse_at > RECENT_MOUSE_SECONDS:
             return None
         if self._last_cursor_source == "unknown":
+            if DEBUG_LOGGING:
+                log("POS mouse: cursor source unknown (no native cursor API on this platform)")
             return None
         bounds = self._frame_ui_rect(ctrl.getFrame())
         anchor = (self.mouse_pos.X, self.mouse_pos.Y, 1, max(1, self._line_h(ctrl) // 2))
@@ -3095,6 +3104,11 @@ class MiniToolbarExtension(
             if DEBUG_LOGGING:
                 log(f"Chrome err: {traceback.format_exc()}")
             return False
+
+    def _dbg(self, msg):
+        """Debug-gated diagnostics usable from the sibling helper modules."""
+        if DEBUG_LOGGING:
+            log(f"DIAG: {msg}")
 
     # ── Command dispatch ────────────────────────────────────────────
     def _dispatch_cmd(self, cmd, args=(), ctrl=None):

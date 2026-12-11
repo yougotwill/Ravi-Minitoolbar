@@ -216,6 +216,15 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             if self.callback is None:
                 self.callback = self.create("com.sun.star.awt.AsyncCallback")
             self.wheel.attach(self.owner._get_handle(self.dialog))
+            try:
+                model = self.dialog.getModel()
+                p = self.dialog.getPosSize()
+                row0 = self.dialog.getControl("FontRow0").getPosSize()
+                self.owner._dbg(f"fontpick model=({model.Width},{model.Height}) "
+                                f"actual=({p.X},{p.Y},{p.Width},{p.Height}) "
+                                f"row0=({row0.X},{row0.Y},{row0.Width},{row0.Height})")
+            except Exception:
+                pass
         finally:
             self.owner._busy = previous
 
