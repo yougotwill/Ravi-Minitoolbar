@@ -1,0 +1,182 @@
+# Developing LibreOffice Extensions on macOS — Notes
+
+Lessons learned while porting the Ravi Mini Toolbar to macOS (Dec 2026).
+Most of these cost us a crash, a freeze, or a day of debugging — they are
+recorded here so nobody pays that price twice.
+
+## Runtime environment
+
+- **`unopkg add` needs a running office for Python components.** Registering
+  a Python UNO component with `unopkg add` while LibreOffice is closed fails
+  with `com.sun.star.connection.NoConnectException` ("couldn't connect to
+  pipe …"). The bundle gets copied but shows `is registered: no`. Fix: start
+  any soffice instance (headless is fine), then run `unopkg add`, then
+  restart the GUI.
+- **Reinstall loop for iteration:**
+  1. `pkill -f soffice`
+  2. `soffice --headless --norestore &` (background)
+  3. `unopkg remove <id>` + `unopkg add <oxt>`
+  4. kill the headless instance, relaunch the GUI with
+     `MINITOOLBAR_DEBUG=1 soffice --writer`
+- **Out-of-process pyuno is a dead end on macOS.** LibreOffice's bundled
+  Python (`LibreOfficePython.framework`) gets SIGKILLed on `import uno`
+  when launched from a terminal, and system Python segfaults against
+  `pyuno.so` (ABI mismatch). Instrument the extension itself and read its
+  log instead of probing from outside.
+- **The debug log is the primary tool.** `MINITOOLBAR_DEBUG=1` enables
+  `$(user)/minitoolbar.log`
+  (`~/Library/Application Support/LibreOffice/4/user/minitoolbar.log`).
+  `log()` in `MiniToolbarService.py` rate-filters by message prefix
+  (`POS `, `DIAG:`, `a11y:`) — new diagnostics should reuse those prefixes
+  and stay debug-gated.
+
+## Window geometry and positioning
+
+- **There is no accessibility tree on macOS LibreOffice.**
+  `getAccessibleContext()` and `getLocationOnScreen()` on window peers
+  *raise* (not return None) — the Windows a11y-based anchor path is dead
+  here, and so is any origin lookup through a11y.
+- **`getWindowHandle()` returns None on macOS.** UNO exposes no native
+  window handle, so every HWND-based workaround (Win32 cursor position,
+  client-to-screen conversion, chrome stripping) is unusable.
+- **The container window's `getPosSize()` is absolute screen coordinates.**
+  This is the key discovery: top-level VCL windows report absolute
+  top-left screen *points* on macOS, while child windows are
+  parent-relative. `_window_rect_in_frame` uses this as the origin fallback
+  for the whole anchor chain.
+- **`getViewData()` works cross-platform.** Writer's serialized cursor +
+  viewport data plus the editor rect is enough to anchor the toolbar
+  (the view-cursor target). Do not rely on `CharHeight`-derived line
+  heights being pixel-accurate — they are font-pt based.
+- **Coordinate spaces:** UNO/VCL screen space is top-left *points*.
+  `CoreGraphics.CGEventGetLocation` returns exactly that space — use it as
+  the global cursor fallback. NSWindow frames are *bottom-left* — convert
+  before mixing.
+- **Line height math is Windows-tuned:** `height * 96 / 72 * zoom`. It
+  happens to be close enough on macOS at 1:1 pt/px, but don't trust it for
+  precision work.
+
+## Native window surgery — what does NOT work
+
+VCL (`libvclplug_osxlo.dylib`) owns its NSWindows and actively reasserts
+window state. Everything below was tried and rejected:
+
+- **`setStyleMask:` is ineffective on VCL windows.** Reading `styleMask`
+  back immediately after setting the full-size-content-view bit (0x80)
+  shows the old value (3 = titled|closable). VCL's NSWindow subclass
+  overrides it. The title-bar strip therefore cannot be removed by
+  merging it into the content.
+- **`object_setClass()` re-classing crashes LibreOffice.** Replacing the
+  window's class (even subclassing VCL's own class to allow borderless
+  key windows) corrupts AppKit state: later `NSWindow` *creation* dies in
+  `_commonInitFrame` (see `~/Library/Logs/DiagnosticReports/soffice-*.ips`).
+- **Manually expanding the contentView breaks hit-testing.** After
+  `setFrameSize:` buttons stop receiving clicks (VCL's coordinate mapping
+  no longer matches) and VCL resets the geometry on the next show/hide.
+- **`setFrame:` below the window's `minSize` raises an ObjC exception**
+  which LibreOffice's signal handler turns into a hard abort. Lower
+  `minSize`/`contentMinSize` first — but the whole approach is moot
+  without the mask (see above).
+- **Never let a Python exception escape a UNO callback invoked from VCL's
+  main loop** (e.g. `AsyncCallback` → `XCallback.notify`). pyuno cannot
+  translate it and `std::terminate` kills the process
+  (`pyuno::PyRef::~PyRef` in the crash stack). Wrap the entire callback
+  body in try/except, or avoid the mechanism.
+
+## What does work: blend, don't remove
+
+The shipped solution keeps the titled window and makes the strip invisible:
+
+1. `setTitlebarAppearsTransparent(True)` + `setTitleVisibility(1)` +
+   hide `standardWindowButton:` for close/miniaturize/zoom (these calls
+   work; only `setStyleMask` is vetoed).
+2. `setBackgroundColor:` with the toolbar theme color — the strip renders
+   as part of the toolbar.
+3. Use `colorWithSRGBRed:green:blue:alpha:` — the *calibrated* variant
+   renders visibly lighter than VCL's sRGB theme colors.
+4. Mirror the strip height with an equal bottom padding inside the dialog
+   (`_titlebar_pad_units()`), so the controls sit optically centered.
+5. Apply chrome **after** `setVisible(True)` and the focus hand-off back
+   to the document — VCL reasserts native window styling when focus moves
+   (`windowDidResignMain`), so chrome must win the event turn.
+
+## Fonts and DPI
+
+- **VCL renders `FontHeight` at the device DPI: 96 px/inch on Windows,
+  72 points/inch on macOS.** The same pt value yields 25% smaller text on
+  a Mac. Scale font sizes by 96/72 (`_FONT_SCALE`).
+- **macOS draws single-line combo/edit text top-aligned** (Windows centers
+  it). With a tall control the text looks glued to the top. Two working
+  mitigations: keep the control height snug around the text, and scale
+  the font up so the slack is small (`L_FONT = 14` in large mode).
+- Layout metrics (appfont units) convert correctly via
+  `convertSizeToPixel(..., APPFONT)` — scale factors came out as
+  (2.15, 2.00) on a Retina Mac; do not "fix" them.
+
+## ctypes + Objective-C rules (learned the hard way)
+
+- **`objc_msgSend` is variadic and ctypes shares one `_FuncPtr` per
+  symbol.** Configuring `restype`/`argtypes` on six local "wrappers"
+  configures the *same* object — the last configuration wins for every
+  call. Configure the signature per invocation.
+- **Every pointer-returning C function needs an explicit
+  `restype=c_void_p`.** The ctypes default is `c_int`; a truncated 64-bit
+  pointer is garbage and crashes somewhere far from the bug. This applies
+  to `objc_getClass`, `CGWindowListCopyWindowInfo`, `CFArrayGetValueAtIndex`,
+  `CFDictionaryGetValue`, `CFStringCreateWithCString`, …
+- **Loading the same function through a different CDLL** (e.g.
+  `appkit.objc_getClass` instead of `libobjc.objc_getClass`) creates an
+  *untyped* fresh `_FuncPtr` — the truncation trap again. Always use one
+  configured handle per library.
+- **Struct arguments are fine; struct returns are ABI-dependent.**
+  Passing `NSRect`/`NSSize`/`CGPoint` by value works via plain
+  `objc_msgSend`/C calls. *Reading* a struct back needs direct msgSend on
+  arm64 and `objc_msgSend_stret` on x86_64.
+- **Keep ctypes IMP callbacks referenced** (module-level cache) or the GC
+  collects them and AppKit jumps into freed memory.
+
+## Packaging and testing
+
+- `package_oxt.py` validates a required-file list, builds atomically, and
+  writes `website/MiniToolbar.oxt` (where the download links point).
+  Keep that list in sync with `META-INF/manifest.xml` — new modules
+  (`MiniToolbarActions.py`, `MiniToolbarFonts.py`, `Commands.xcu`) are
+  part of it.
+- The tests that don't need UNO run anywhere:
+  `python3 -m unittest tests.test_packaging`. Tests that import
+  `MiniToolbarService` require LibreOffice's bundled Python (`uno` is not
+  importable elsewhere).
+- macOS has no CI story for the UNO smoke tests — `tests/smoke_libreoffice.py`
+  must be run manually on a machine with LibreOffice installed.
+- After source changes, rebuild and reinstall; LibreOffice caches the
+  bundle copy under
+  `~/Library/Application Support/LibreOffice/4/user/uno_packages/cache/`.
+
+## Crash triage
+
+- macOS crash reports land in `~/Library/Logs/DiagnosticReports/`
+  (`soffice-*.ips` — JSON, read the faulting thread's frames).
+- LibreOffice's own signal handler converts many aborts into a silent
+  exit **without** a .ips file — absence of a report does not mean
+  absence of a crash. When in doubt, bisect with debug logging inside the
+  suspicious function (each `log()` line is flushed immediately).
+- Recurring signatures seen in this project:
+  - `_objc_terminate` + `pyuno::PyRef::~PyRef` → Python exception escaped
+    a UNO callback.
+  - `EXC_BAD_ACCESS` in `-[NSWindow _commonInitFrame:...]` during window
+    creation → AppKit state corrupted by earlier window surgery.
+
+## macOS feature summary (what was shipped)
+
+- Window-origin fallback from absolute container `getPosSize` (enables
+  view-cursor anchoring).
+- Global cursor position via `CGEventGetLocation` (enables the mouse
+  anchor and `mouse_pos` tracking).
+- Title bar blended into the toolbar (transparent + hidden buttons +
+  sRGB background color + symmetric bottom padding).
+- Font scaling ×96/72 and snug combo heights for legible, centered text.
+- Debug-gated diagnostics along the whole anchor chain (`POS view_cursor`,
+  `POS a11y`, `POS mouse`) — keep them; they turned a week of guessing
+  into one log read.
+
+*Updated: 2026-12-11*
