@@ -404,7 +404,9 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         try:
             search = self.dialog.getControl("FontSearch")
             self.placeholder = showing
-            colour = self.owner._theme()["border" if showing else "input_text"]
+            # The hint uses the demo's --sim-muted (more legible than the
+            # border grey); the field's normal text is button_text.
+            colour = self.owner._theme()["muted" if showing else "button_text"]
             search.setText(self.tr(0) if showing else "")
             self.owner._set_model_values(search.getModel(), {"TextColor": colour})
         finally:
@@ -430,9 +432,11 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         # The search hint is not a label: an emulated placeholder lives in
         # the field itself (see _set_placeholder), visible whenever the
         # field is empty — like the web simulator, it leaves only on typing.
+        # Unlike the toolbar's white boxes, the picker's search field is
+        # THEMED (#sim-font-search in simulator.css).
         add("Edit", "FontSearch", 5, 5, 180, 16 if sys.platform == "darwin" else 14,
             Border=0, TabIndex=0, Tabstop=True,
-            FontHeight=self.fh(9), BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
+            FontHeight=self.fh(9), BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"],
             HelpText=self.tr(0))
         for row in range(self.ROWS):
             # The row IS the preview: VCL draws the font name in that font.
@@ -568,7 +572,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                         "Text": self.tr(1), "FontName": "Segoe UI",
                         "Enabled": False,
                         "BackgroundColor": theme["toolbar_bg"],
-                        "TextColor": theme["border"],
+                        "TextColor": theme["muted"],
                     })
                     button.setVisible(True)
                     try:
