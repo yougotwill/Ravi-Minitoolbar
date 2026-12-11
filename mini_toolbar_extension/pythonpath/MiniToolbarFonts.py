@@ -111,6 +111,10 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
     def tr(self, index):
         return MESSAGES.get(self.owner._language(), MESSAGES["en"])[index]
 
+    def fh(self, points):
+        """Font size scaled for the platform DPI (macOS renders at 72 dpi)."""
+        return max(6, round(points * getattr(self.owner, "_FONT_SCALE", 1.0)))
+
     def create(self, name):
         return self.owner.ctx.ServiceManager.createInstanceWithContext(name, self.owner.ctx)
 
@@ -120,7 +124,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         theme = self.owner._theme()
         model = self.create("com.sun.star.awt.UnoControlDialogModel")
         model.Title = "FontPick"
-        model.Width, model.Height = self.WIDTH, 32 + self.ROWS * self.ROW_HEIGHT + 12
+        model.Width, model.Height = self.WIDTH, 32 + self.ROWS * self.ROW_HEIGHT + 12 + self.owner._titlebar_pad_units()
         model.BackgroundColor = theme["toolbar_bg"]
         model.Closeable = model.Moveable = model.Sizeable = False
 
@@ -132,24 +136,25 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             model.insertByName(name, item)
 
         add("FixedText", "SearchLabel", 5, 3, 180, 9, Label=self.tr(0),
-            FontHeight=8, TextColor=theme["button_text"])
+            FontHeight=self.fh(8), TextColor=theme["button_text"])
         add("Edit", "FontSearch", 5, 14, 180, 14, Border=0, TabIndex=0, Tabstop=True,
-            FontHeight=9, BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
+            FontHeight=self.fh(9), BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
             HelpText=self.tr(0))
         for row in range(self.ROWS):
             y = 32 + row * self.ROW_HEIGHT
             # Keep the name readable even for symbol fonts; the larger line
             # below is drawn by VCL in the actual installed font.
             add("FixedText", f"FontLabel{row}", 6, y, 168, 9,
-                FontHeight=7, TextColor=theme["button_text"])
+                FontHeight=self.fh(7), TextColor=theme["button_text"])
             add("Edit", f"FontRow{row}", 4, y + 9, 172, 16,
-                Border=0, ReadOnly=True, FontHeight=12, Align=0, Tabstop=True, TabIndex=row + 1,
+                Border=0, ReadOnly=True, FontHeight=self.fh(12), Align=0, Tabstop=True, TabIndex=row + 1,
+                VerticalAlign=1,
                 BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"])
         add("ScrollBar", "FontScroll", 179, 32, 7, self.ROWS * self.ROW_HEIGHT,
             Orientation=1, ScrollValueMin=0, LineIncrement=1, BlockIncrement=self.ROWS,
             VisibleSize=self.ROWS, Tabstop=False)
-        add("FixedText", "FontCount", 5, model.Height - 10, 180, 9,
-            FontHeight=7, TextColor=theme["button_text"])
+        add("FixedText", "FontCount", 5, model.Height - 10 - self.owner._titlebar_pad_units(), 180, 9,
+            FontHeight=self.fh(7), TextColor=theme["button_text"])
         dialog = self.create("com.sun.star.awt.UnoControlDialog")
         dialog.setModel(model)
         try:

@@ -75,7 +75,11 @@ _ACTIVE_INSTANCE = None
 
 # Normal layout
 N_BTN = 14
-N_FONT = 8
+# VCL renders FontHeight at the device DPI: 96 px/inch on Windows but 72
+# points/inch on macOS, so the same pt value yields 25% smaller text on a
+# Mac. Scale font sizes by 96/72 there to match the Windows-tuned layout.
+_FONT_SCALE = 96 / 72 if sys.platform == "darwin" else 1.0
+N_FONT = max(7, round(8 * _FONT_SCALE))
 N_COMBO_W = 52
 N_COMBO_H = 14
 N_Y = 4
@@ -86,7 +90,23 @@ N_SCR_H = 48
 
 # Large layout
 L_BTN = 18
-L_FONT = 9
+# macOS font scale: see note at _FONT_SCALE. The large layout's font and
+# size combos are ~29% taller than the small ones (18 vs 14 units), so the
+# large font scales a bit beyond the plain DPI factor to keep the text
+# vertically centered in the taller controls.
+L_FONT = 14 if sys.platform == "darwin" else 9
+if sys.platform == "darwin":
+    # VCL mac draws single-line combo text top-aligned; a snug control
+    # height makes that read as centered (see picker row geometry).
+    N_COMBO_H = 12
+    L_COMBO_H = 14
+    # Symmetric shrink: the blended title strip (~32px) sits above the
+    # content and a matching pad is added below, so the control row can
+    # fill the content area edge-to-edge with no extra internal padding.
+    N_Y = 0
+    L_Y = 0
+    N_HEIGHT = 14   # == N_BTN
+    L_HEIGHT = 18   # == L_BTN
 L_COMBO_W = 68
 L_COMBO_H = 18
 L_Y = 5
@@ -1643,6 +1663,8 @@ class MiniToolbarExtension(
         # XWindow.getPosSize is parent-relative, not an absolute screen origin.
         return self._origin_hwnd(obj)
 
+
+
     def _origin_hwnd(self, obj):
         if not sys.platform.startswith("win"):
             return None
@@ -1721,8 +1743,17 @@ class MiniToolbarExtension(
             if not visible or not self._chrome_done:
                 self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
             if DEBUG_LOGGING:
+                diag = ""
+                try:
+                    fx, fy = self._get_scale_factors()
+                    model = self.dialog.getModel()
+                    p = self.dialog.getPosSize()
+                    diag = (f" scale=({fx:.3f},{fy:.3f}) model=({model.Width},{model.Height})"
+                            f" actual=({p.X},{p.Y},{p.Width},{p.Height})")
+                except Exception:
+                    pass
                 log(f"POS show source={source} anchor={self._selection_anchor_rect} "
-                    f"bounds={self._placement_bounds} final={self._fmt_pt(target)} size=({sw},{sh})")
+                    f"bounds={self._placement_bounds} final={self._fmt_pt(target)} size=({sw},{sh}){diag}")
         except Exception:
             log(f"Show err: {traceback.format_exc()}")
         finally:
@@ -2243,13 +2274,15 @@ class MiniToolbarExtension(
         YY = L_Y if lg else N_Y
         GAP = 2
         CSW = 30 if lg else 24
-        PAD = 4
+        # Left/right padding: on macOS half the strip/pad band height
+        # (~16px) so the margins read consistent without over-widening.
+        PAD = 8 if sys.platform == "darwin" else 4
 
         smgr = self.ctx.ServiceManager
         model = smgr.createInstanceWithContext(
             "com.sun.star.awt.UnoControlDialogModel", self.ctx)
         model.Width = DW
-        model.Height = DH
+        model.Height = DH + self._titlebar_pad_units()
         model.BackgroundColor = theme["toolbar_bg"]
         model.Title = "MiniToolbar"
         try:
@@ -2275,6 +2308,10 @@ class MiniToolbarExtension(
         cm.TabIndex = 0
         cm.Tabstop = True
         try:
+            cm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
+        except Exception:
+            pass  # not supported on this control model
+        try:
             cm.BackgroundColor = theme["input_bg"]
             cm.TextColor = theme["input_text"]
             cm.HelpText = self._tr("font_name")
@@ -2298,6 +2335,10 @@ class MiniToolbarExtension(
         csm.Width = CSW
         csm.Height = CH
         csm.FontHeight = FH
+        try:
+            csm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
+        except Exception:
+            pass  # not supported on this control model
         csm.Border = 0
         csm.Dropdown = True
         csm.LineCount = 12
@@ -2780,6 +2821,15 @@ class MiniToolbarExtension(
             if dispose:
                 self.align_popup = None
 
+    def _titlebar_pad_units(self):
+        """Bottom padding (dialog units) matching the native titlebar strip.
+
+        macOS VCL windows keep a ~32px title bar that we blend into the
+        toolbar color; a matching empty band at the bottom keeps the
+        controls optically centered in the window.
+        """
+        return 16 if sys.platform == "darwin" else 0
+
     def _ensure_align_popup(self):
         if hasattr(self, "align_popup") and self.align_popup:
             return
@@ -2790,7 +2840,7 @@ class MiniToolbarExtension(
         
         # 4 buttons horizontally
         pw = 8 + 4 * BS + 6
-        ph = BS + 8
+        ph = BS + 8 + self._titlebar_pad_units()
 
         smgr = self.ctx.ServiceManager
         m = smgr.createInstanceWithContext(
@@ -2921,7 +2971,7 @@ class MiniToolbarExtension(
         cols = CPOP_COLS
         rows = len(COLOR_PALETTE) // cols
         pw = 8 + cols * sw + (cols - 1) * 2
-        ph = 8 + rows * (sw + 2) + sw + 4
+        ph = 8 + rows * (sw + 2) + sw + 4 + self._titlebar_pad_units()
 
         # Position below toolbar, centered dynamically under the respective button
         tb = self._dialog_screen_rect(self.dialog)
@@ -2991,7 +3041,7 @@ class MiniToolbarExtension(
         cols = CPOP_COLS
         rows = len(COLOR_PALETTE) // cols
         pw = 8 + cols * sw + (cols - 1) * 2
-        ph = 8 + rows * (sw + 2) + sw + 4
+        ph = 8 + rows * (sw + 2) + sw + 4 + self._titlebar_pad_units()
 
         smgr = self.ctx.ServiceManager
         m = smgr.createInstanceWithContext(
