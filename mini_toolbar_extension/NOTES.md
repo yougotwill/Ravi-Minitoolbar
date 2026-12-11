@@ -151,19 +151,24 @@ The shipped solution keeps the titled window and makes the strip invisible:
   arm64 and `objc_msgSend_stret` on x86_64.
 - **Keep ctypes IMP callbacks referenced** (module-level cache) or the GC
   collects them and AppKit jumps into freed memory.
-- **A hand-built block works without pyobjc.** The NSEvent monitor handler
-  is a ctypes CFUNCTYPE plus a hand-filled Block literal. The block's isa
-  must be the *address* of `_NSConcreteGlobalBlock` — read it as
+- **A hand-built block works without pyobjc, but local NSEvent monitors
+  are dead under LibreOffice.** The blocks facts (proven by sorting an
+  NSArray with a Python comparator): the block's isa must be the
+  *address* of `_NSConcreteGlobalBlock` — read it as
   `ctypes.addressof(ctypes.c_void_p.in_dll(...))`; `.value` reads the
-  symbol's contents instead and crashes AppKit. flags = `BLOCK_IS_GLOBAL`
-  (1 << 28) so the runtime never copies or disposes it, and a
+  symbol's contents instead and crashes AppKit; flags = BLOCK_IS_GLOBAL
+  (1 << 28) so the runtime never copies or disposes it; a
   `CFUNCTYPE(c_void_p, c_void_p, c_void_p)` entry works as the invoke.
-  Proven outside LO by sorting an NSArray with a Python comparator block.
-  The monitor API lives on NSEvent, not NSApplication:
-  `+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]` /
-  `+[NSEvent removeMonitor:]`. `NSEvent.deltaY` is always in *lines* —
-  AppKit scales precise (trackpad pixel) deltas to lines itself, so
-  accumulate it directly; never divide it again.
+  But a debug-armed session showed `+[NSEvent
+  addLocalMonitorForEventsMatchingMask:handler:]` attaching cleanly and
+  then receiving ZERO events: VCL pumps AppKit through its own manual
+  loop and macOS never consults local monitors there. The working
+  interception point is `-[NSApplication sendEvent:]` — swizzle it via
+  class_getInstanceMethod -> method_getImplementation ->
+  method_setImplementation with a Python IMP that always chains to the
+  original. `NSEvent.deltaY` is always in *lines* — AppKit scales
+  precise (trackpad pixel) deltas to lines itself; accumulate it
+  directly, never divide it again.
 
 ## Packaging and testing
 
