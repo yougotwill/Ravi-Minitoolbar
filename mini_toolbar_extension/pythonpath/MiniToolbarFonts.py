@@ -347,6 +347,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         self.top, self.active = 0, -1
         self.ctrl = self.selection = None
         self.rendering = False
+        self.placeholder = False
         self.wheel = WheelInput(self)
         self.callback = None
         self.generation = 0
@@ -373,6 +374,22 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
     def create(self, name):
         return self.owner.ctx.ServiceManager.createInstanceWithContext(name, self.owner.ctx)
 
+    def _set_placeholder(self, showing):
+        """Show or clear the emulated placeholder (UNO Edit has none).
+
+        The hint text and its subdued colour are written under the
+        rendering guard, so textChanged never treats them as a query.
+        """
+        self.rendering = True
+        try:
+            search = self.dialog.getControl("FontSearch")
+            self.placeholder = showing
+            colour = self.owner._theme()["border" if showing else "input_text"]
+            search.setText(self.tr(0) if showing else "")
+            self.owner._set_model_values(search.getModel(), {"TextColor": colour})
+        finally:
+            self.rendering = False
+
     def ensure_dialog(self):
         if self.dialog:
             return
@@ -390,13 +407,9 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.owner._set_model_values(item, values)
             model.insertByName(name, item)
 
-        # 16 pt in 11 units is snug (macOS text is top-anchored): the label
-        # grows to 11 units and moves up one so its 1-unit gap to the
-        # search field below survives; Windows sizes stay untouched.
-        add("FixedText", "SearchLabel", 5, 2 if sys.platform == "darwin" else 3, 180,
-            11 if sys.platform == "darwin" else 9, Label=self.tr(0),
-            FontHeight=self.fh(8), TextColor=theme["button_text"])
-        add("Edit", "FontSearch", 5, 14, 180, 16 if sys.platform == "darwin" else 14,
+        # The search hint is not a label: an emulated placeholder lives in
+        # the field itself (see _set_placeholder), like the web simulator.
+        add("Edit", "FontSearch", 5, 5, 180, 16 if sys.platform == "darwin" else 14,
             Border=0, TabIndex=0, Tabstop=True,
             FontHeight=self.fh(9), BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
             HelpText=self.tr(0))
@@ -421,6 +434,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             search = dialog.getControl("FontSearch")
             search.addTextListener(self)
             search.addKeyListener(self)
+            search.addFocusListener(self)
             try:
                 search.getPeer().setProperty("AccessibleName", self.tr(0))
             except Exception:
@@ -455,11 +469,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.ensure_dialog()
             self.ctrl, self.selection = ctrl, selection
             self.fonts = tuple(self.owner._get_fonts())
-            self.rendering = True
-            try:
-                self.dialog.getControl("FontSearch").setText("")
-            finally:
-                self.rendering = False
+            self._set_placeholder(True)
             current = self.owner.dialog.getControl("FontCombo").getText()
             self.filter_fonts("", current)
             from com.sun.star.util.MeasureUnit import APPFONT
@@ -633,8 +643,12 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         self.scroll(event.Value - self.top)
 
     def textChanged(self, event):
-        if not self.rendering:
-            self.filter_fonts(event.Source.getText())
+        if self.rendering:
+            return
+        text = event.Source.getText()
+        if self.placeholder and text == self.tr(0):
+            return  # the emulated placeholder is never a query
+        self.filter_fonts(text)
 
     def keyPressed(self, event):
         from com.sun.star.awt.Key import UP, DOWN, PAGEUP, PAGEDOWN, RETURN, ESCAPE, SPACE, F4
@@ -655,7 +669,12 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
 
     def focusGained(self, event):
         name = event.Source.getModel().Name
-        if name.startswith("FontRow"):
+        if name == "FontSearch":
+            # Focus with the placeholder showing clears it and restores
+            # the real input colour, ready for typing.
+            if self.placeholder:
+                self._set_placeholder(False)
+        elif name.startswith("FontRow"):
             self.active = self.top + int(name.removeprefix("FontRow"))
             if not self.rendering:
                 self.render()
@@ -663,7 +682,10 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.hide()
 
     def focusLost(self, event):
-        pass
+        name = event.Source.getModel().Name
+        # Losing focus with an empty field restores the placeholder.
+        if name == "FontSearch" and self.dialog and not event.Source.getText():
+            self._set_placeholder(True)
 
     def disposing(self, event):
         pass
