@@ -416,7 +416,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         theme = self.owner._theme()
         model = self.create("com.sun.star.awt.UnoControlDialogModel")
         model.Title = "FontPick"
-        model.Width, model.Height = self.WIDTH, 26 + self.ROWS * self.ROW_HEIGHT + 12 + self.owner._titlebar_pad_units()
+        model.Width, model.Height = self.WIDTH, 26 + self.ROWS * self.ROW_HEIGHT + 4 + self.owner._titlebar_pad_units()
         model.BackgroundColor = theme["toolbar_bg"]
         model.Closeable = model.Moveable = model.Sizeable = False
 
@@ -445,9 +445,6 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         add("ScrollBar", "FontScroll", 179, 26, 7, self.ROWS * self.ROW_HEIGHT,
             Orientation=1, ScrollValueMin=0, LineIncrement=1, BlockIncrement=self.ROWS,
             VisibleSize=self.ROWS, Tabstop=False)
-        add("FixedText", "FontCount", 5, model.Height - 10 - self.owner._titlebar_pad_units(), 180,
-            10 if sys.platform == "darwin" else 9,
-            FontHeight=self.fh(7), TextColor=theme["button_text"])
         dialog = self.create("com.sun.star.awt.UnoControlDialog")
         dialog.setModel(model)
         try:
@@ -564,6 +561,21 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                 font = self.filtered[index] if index < len(self.filtered) else ""
                 selected = index == self.active
                 button = self.dialog.getControl(f"FontRow{row}")
+                if not self.filtered and row == 0:
+                    # The position counter line is gone; keep the no-match
+                    # feedback by showing it in the list area itself.
+                    self.owner._set_model_values(button.getModel(), {
+                        "Text": self.tr(1), "FontName": "Segoe UI",
+                        "Enabled": False,
+                        "BackgroundColor": theme["toolbar_bg"],
+                        "TextColor": theme["border"],
+                    })
+                    button.setVisible(True)
+                    try:
+                        button.getPeer().setProperty("AccessibleName", self.tr(1))
+                    except Exception:
+                        pass
+                    continue
                 self.owner._set_model_values(button.getModel(), {
                     "Text": font, "FontName": font or "Segoe UI", "HelpText": font,
                     "Enabled": bool(font),
@@ -581,9 +593,6 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
                 "VisibleSize": self.ROWS, "ScrollValue": self.top,
                 "Enabled": len(self.filtered) > self.ROWS,
             })
-            self.dialog.getControl("FontCount").getModel().Label = (
-                f"{self.top + 1}–{min(self.top + self.ROWS, len(self.filtered))} / {len(self.filtered)}"
-                if self.filtered else self.tr(1))
         finally:
             self.rendering = False
 
