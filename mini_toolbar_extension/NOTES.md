@@ -13,11 +13,30 @@ recorded here so nobody pays that price twice.
   any soffice instance (headless is fine), then run `unopkg add`, then
   restart the GUI.
 - **Reinstall loop for iteration:**
-  1. `pkill -f soffice`
-  2. `soffice --headless --norestore &` (background)
-  3. `unopkg remove <id>` + `unopkg add <oxt>`
-  4. kill the headless instance, relaunch the GUI with
-     `MINITOOLBAR_DEBUG=1 soffice --writer`
+  1. Make sure LibreOffice is *closed* (ask the user to Cmd+Q). Do not
+     `pkill -f soffice`: it also kills the user's open documents, and a
+     sandboxed shell cannot even see their process (`pgrep`/`ps` come back
+     empty), so "no soffice running" proves nothing until the user says so.
+  2. `soffice --headless --norestore &` (background; keep its PID)
+  3. `unopkg remove <id>` (an error here just means nothing was installed)
+     + `unopkg add -f build/MiniToolbar.oxt`
+  4. kill only that headless PID, then check `unopkg list` shows
+     `is registered: yes` and nothing is left running. Relaunch the GUI
+     with `MINITOOLBAR_DEBUG=1 soffice --writer`.
+  `unopkg` writes to the LibreOffice profile in the user's Library, so
+  from a sandboxed tool it must run unsandboxed (the first attempt fails
+  with a bare `ERROR: unopkg failed`).
+- **A running LibreOffice never picks up a reinstalled extension.** The
+  new build is on disk and registered, but the open instance keeps the old
+  code until it is fully quit and restarted (a closed document window is
+  not enough). "I installed it but nothing changed" almost always means
+  this.
+- **Check what is actually installed.** The unpacked copy lives at
+  `~/Library/Application Support/LibreOffice/4/user/uno_packages/cache/uno_packages/<id>.tmp_/MiniToolbar.oxt/`
+  and that `MiniToolbar.oxt` is a *directory* (`unzip` on it fails), so
+  `grep` a marker string in its `pythonpath/*.py` to prove the new code
+  landed. Only one copy of the extension should be cached after a
+  remove + add cycle.
 - **Out-of-process pyuno is a dead end on macOS.** LibreOffice's bundled
   Python (`LibreOfficePython.framework`) gets SIGKILLed on `import uno`
   when launched from a terminal, and system Python segfaults against
@@ -129,7 +148,9 @@ The shipped solution keeps the titled window and makes the strip invisible:
   arrow showed correctly on first paint but the field and arrow vanished
   after a repaint (renaming it to sort first only fixed the first paint),
   and it also intercepted clicks: do not rely on sibling control
-  stacking. What works: render the toolbar background plus the rounded,
+  stacking. (Native bordered Edit/ComboBox fields also paint their own
+  background on macOS and ignore `BackgroundColor`; with `Border = 1` the
+  fill you set is not what the user sees.) What works: render the toolbar background plus the rounded,
   bordered frame as one SVG in dialog units and set it as the dialog
   model's `Graphic` (`ImageScaleMode = 2`) — it is the dialog's own
   background, so it is always beneath every control, and the field
@@ -274,6 +295,36 @@ The shipped solution keeps the titled window and makes the strip invisible:
     a UNO callback.
   - `EXC_BAD_ACCESS` in `-[NSWindow _commonInitFrame:...]` during window
     creation → AppKit state corrupted by earlier window surgery.
+
+## Cross-platform status
+
+- **Developed and tested on macOS only.** The picker visuals (frames,
+  arrow tile, click region, top/bottom margin) are gated by
+  `FRAMED = sys.platform == "darwin"` in `_ensure_dialog`; with
+  `FRAMED` false every extra padding is zero, so the layout reduces to the
+  plain borderless fields with the native `FontDrop` button. Colours
+  (`input_bg`/`input_text`) are shared across platforms. When tweaking
+  native controls to look consistent, gate the tweak by platform: native
+  widgets render differently on Windows and Linux, so a fix tuned on one
+  platform is a guess on the others.
+- **Reported, not investigated (2026-12-11, out of scope):**
+  - Linux: the extension loads but the toolbar never appears, much like
+    the early macOS state (anchor/positioning not resolving). Start with
+    `MINITOOLBAR_DEBUG=1` and read the `POS ...` lines in
+    `minitoolbar.log` in the profile folder.
+  - Windows: the extension is installed but does not load or appear at
+    all. Unknown whether this predates the 2026-12 picker work; bisect
+    with the `.oxt` committed in `website/` at `439660b` (2.5.0 sync),
+    `5603f60` (macOS fixes), `1f5bcc9` and later. Launch `soffice.exe`
+    from a terminal to see a Python traceback, and check the Extension
+    Manager for an error.
+  - The sources parse down to Python 3.8 (checked with
+    `ast.parse(..., feature_version=(3, 8))`), so a bundled-Python syntax
+    incompatibility is not the cause.
+- The bundled Python differs per platform and LibreOffice version, so keep
+  new syntax conservative and run the feature_version check above when in
+  doubt. Zip entries must use forward slashes (done in `package_oxt.py`),
+  or LibreOffice's ZipPackage raises on the names.
 
 ## macOS feature summary (what was shipped)
 
