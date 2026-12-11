@@ -109,6 +109,13 @@ The shipped solution keeps the titled window and makes the strip invisible:
   changes, update THEMES to match. The picker's search field is themed
   (`toolbar_bg`/`button_text`), not a white box — only the toolbar
   fields are.
+- **`BorderColor` exists on these models since LO 7.4 — verify per
+  control.** The r9 surface-fill + hover-outline treatment sets it per
+  control and reads the model back (`_set_outline_color`); a control
+  that rejects or ignores it keeps Border=0 (surface fill only), never a
+  native grey border, and logs `outline unsupported: <name>`. A model
+  read-back proves model support only — the native paint may still
+  ignore it (same two layers as the scrollbar experiment).
 - **Tried and reverted (r6 -> r7): custom size popup, white input boxes,
   picker scrollbar.** The native combobox's OS arrow washed out on the
   r5 white boxes, so r6 rebuilt the size field as an Edit + themed drop
