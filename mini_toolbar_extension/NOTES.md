@@ -109,13 +109,15 @@ The shipped solution keeps the titled window and makes the strip invisible:
   changes, update THEMES to match. The picker's search field is themed
   (`toolbar_bg`/`button_text`), not a white box — only the toolbar
   fields are.
-- **`BorderColor` exists on these models since LO 7.4 — verify per
-  control.** The r9 surface-fill + hover-outline treatment sets it per
-  control and reads the model back (`_set_outline_color`); a control
-  that rejects or ignores it keeps Border=0 (surface fill only), never a
-  native grey border, and logs `outline unsupported: <name>`. A model
-  read-back proves model support only — the native paint may still
-  ignore it (same two layers as the scrollbar experiment).
+- **Tried and reverted (r9 -> r10): surface fill + BorderColor
+  outlines.** BorderColor exists on these models since LO 7.4 and can be
+  set + read back per control, but the user rejected the outlined look:
+  the fields are plain fills again. The dark input grey 0x1E1E1F is
+  deliberately just below the surface and near macOS's native dark-mode
+  control background (#1E1E1E), so the fields read as sunken native
+  wells rather than boxed controls; the light theme keeps the original
+  0xEEF1F5. When a value must "read native", copy the platform's own
+  control background, not the app palette.
 - **Tried and reverted (r6 -> r7): custom size popup, white input boxes,
   picker scrollbar.** The native combobox's OS arrow washed out on the
   r5 white boxes, so r6 rebuilt the size field as an Edit + themed drop
