@@ -109,12 +109,15 @@ The shipped solution keeps the titled window and makes the strip invisible:
   changes, update THEMES to match. The picker's search field is themed
   (`toolbar_bg`/`button_text`), not a white box — only the toolbar
   fields are.
-- **A native combobox arrow washes out on the white input background.**
-  The size field is now an Edit plus a themed "▾" drop button with a
-  custom SizePicker popup (FontPicker's structure: same theming, hide
-  wiring, clamp positioning and wheel swizzle); the name "SizeCombo"
-  stays so every call-site keeps working. COMMON_SIZES moved to
-  MiniToolbarFonts.py with the popup that now owns it.
+- **Tried and reverted (r6 -> r7): custom size popup, white input boxes,
+  picker scrollbar.** The native combobox's OS arrow washed out on the
+  r5 white boxes, so r6 rebuilt the size field as an Edit + themed drop
+  button with a FontPicker-style popup; the user chose the native combo
+  back, dark inputs on the dark strip (only the input_bg/input_text
+  palette entries reverted), and no scrollbar at all (wheel + arrow keys
+  scroll; rows span the freed strip). For reverts, restore against the
+  pre-image commit — a byte-exact `git diff <pre-image>` proves
+  fidelity for free.
 - **VCL renders `FontHeight` at the device DPI: 96 px/inch on Windows,
   72 points/inch on macOS.** The same pt value yields 25% smaller text on
   a Mac. Scale font sizes by 96/72 (`_FONT_SCALE`).
