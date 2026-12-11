@@ -247,6 +247,16 @@ The shipped solution keeps the titled window and makes the strip invisible:
   importable elsewhere).
 - macOS has no CI story for the UNO smoke tests — `tests/smoke_libreoffice.py`
   must be run manually on a machine with LibreOffice installed.
+- **Build vs release.** `python3 package_oxt.py` (or `package.ps1`) writes
+  a dev build to the git-ignored `build/MiniToolbar.oxt`; install that
+  one while iterating, so `website/` and git stay untouched.
+  `python3 package_oxt.py --release` additionally builds
+  `build/MiniToolbar-<version>.oxt` (version read from `description.xml`)
+  and copies it over `website/MiniToolbar.oxt`, the file the site serves
+  (`<a href="MiniToolbar.oxt" download>`). It warns if `website/index.html`
+  does not mention that version. Commit the website binary only when
+  releasing. `NOTES.md` is excluded from the archive (see
+  `EXCLUDED_FILES` in `package_oxt.py`); it lives in the repo only.
 - After source changes, rebuild and reinstall; LibreOffice caches the
   bundle copy under
   `~/Library/Application Support/LibreOffice/4/user/uno_packages/cache/`.

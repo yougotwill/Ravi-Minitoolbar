@@ -11,6 +11,9 @@ venv/
 ENV/
 env/
 
+# Extension build output (use `package_oxt.py --release` to publish to website/)
+build/
+
 # OS-specific files
 Thumbs.db
 desktop.ini
