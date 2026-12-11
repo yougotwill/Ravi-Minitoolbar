@@ -352,9 +352,12 @@ class WheelInput:
 
 class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListener, XTextListener, XFocusListener, XCallback):
     ROWS = 7
-    # A row slot holds only the font preview itself (the old plain-name
-    # label above each preview is gone), so the slot is tighter.
-    ROW_HEIGHT = 20 if sys.platform == "darwin" else 19
+    # A row slot holds only the font preview itself (no name label); the
+    # r9 approved cut tightened the slot to a 1-unit inter-row gap.
+    ROW_HEIGHT = 18 if sys.platform == "darwin" else 17
+    # Rows start 3 units below the search field (y=3, height 16 darwin /
+    # 14 Windows) — the r9 header cut.
+    ROWS_Y = 22 if sys.platform == "darwin" else 20
     WIDTH = 190
 
     def __init__(self, owner):
@@ -418,7 +421,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         theme = self.owner._theme()
         model = self.create("com.sun.star.awt.UnoControlDialogModel")
         model.Title = "FontPick"
-        model.Width, model.Height = self.WIDTH, 26 + self.ROWS * self.ROW_HEIGHT + 4 + self.owner._titlebar_pad_units()
+        model.Width, model.Height = self.WIDTH, self.ROWS_Y + self.ROWS * self.ROW_HEIGHT + 2 + self.owner._titlebar_pad_units()
         model.BackgroundColor = theme["toolbar_bg"]
         model.Closeable = model.Moveable = model.Sizeable = False
 
@@ -434,7 +437,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         # field is empty — like the web simulator, it leaves only on typing.
         # Unlike the toolbar's white boxes, the picker's search field is
         # THEMED (#sim-font-search in simulator.css).
-        add("Edit", "FontSearch", 5, 5, 180, 16 if sys.platform == "darwin" else 14,
+        add("Edit", "FontSearch", 5, 3, 180, 16 if sys.platform == "darwin" else 14,
             Border=0, TabIndex=0, Tabstop=True,
             FontHeight=self.fh(9), BackgroundColor=theme["toolbar_bg"], TextColor=theme["button_text"],
             HelpText=self.tr(0))
@@ -442,7 +445,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             # The row IS the preview: VCL draws the font name in that font.
             # No scrollbar: the list scrolls by wheel and keyboard; the
             # rows span the full width the bar used to occupy.
-            y = 26 + row * self.ROW_HEIGHT
+            y = self.ROWS_Y + row * self.ROW_HEIGHT
             add("Edit", f"FontRow{row}", 4, y,
                 180, 17 if sys.platform == "darwin" else 16,
                 Border=0, ReadOnly=True, FontHeight=self.fh(12), Align=0, Tabstop=True, TabIndex=row + 1,
