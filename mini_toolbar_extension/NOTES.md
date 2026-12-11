@@ -115,9 +115,30 @@ The shipped solution keeps the titled window and makes the strip invisible:
   the fields are plain fills again. The dark input grey 0x1E1E1F is
   deliberately just below the surface and near macOS's native dark-mode
   control background (#1E1E1E), so the fields read as sunken native
-  wells rather than boxed controls; the light theme keeps the original
-  0xEEF1F5. When a value must "read native", copy the platform's own
-  control background, not the app palette.
+  wells rather than boxed controls; the light theme fill was later set
+  to 0xFFFFFF (r11) so the fields read brighter than the 0xF6F7F8 strip.
+  When a value must "read native", copy the platform's own control
+  background, not the app palette.
+- **Rounded family field (r12 -> r14): paint the frame into the dialog
+  background.** UNO has no corner-radius property. Setting `Border = 1`
+  on the Edit/ComboBox gives macOS's native rounded frame (kept on the
+  size combo), but a native push button beside it (the arrow) cannot be
+  rounded and its bevel reads as sunken; overlaying the arrow inside the
+  field, as a button or a flat image control, either overflowed or
+  looked patchy. A separate rounded image control behind the field and
+  arrow showed correctly on first paint but the field and arrow vanished
+  after a repaint (renaming it to sort first only fixed the first paint),
+  and it also intercepted clicks: do not rely on sibling control
+  stacking. What works: render the toolbar background plus the rounded,
+  bordered frame as one SVG in dialog units and set it as the dialog
+  model's `Graphic` (`ImageScaleMode = 2`) — it is the dialog's own
+  background, so it is always beneath every control, and the field and
+  arrow stay plain borderless controls inset by `FP = 2` units.
+- **macOS rows start at y = 0.** The blended title strip is the top
+  padding, so anything that extends above the control row (like the
+  frame's margin) is clipped by the window. The family frame needs
+  `YY += FP` and `DH += 2 * FP` on darwin; Windows already has 4 units
+  above the row.
 - **Tried and reverted (r6 -> r7): custom size popup, white input boxes,
   picker scrollbar.** The native combobox's OS arrow washed out on the
   r5 white boxes, so r6 rebuilt the size field as an Edit + themed drop
