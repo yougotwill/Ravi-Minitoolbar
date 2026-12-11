@@ -121,11 +121,15 @@ The shipped solution keeps the titled window and makes the strip invisible:
   `MAC_PICKER_SCALE = 1.5` (darwin only, user-validated: double the
   Windows-tuned point sizes). The rows are now preview-only, 20 appfont
   units on darwin / 19 on Windows.
-- **UNO Edit has no placeholder property — emulate it.** The font search
-  hint is real text in the field, written in the subdued theme["border"]
-  colour under the `rendering` guard, cleared on focus-gained and
-  restored on focus-lost-empty; `textChanged` must ignore it explicitly
-  or every restore re-runs the filter.
+- **UNO Edit has no placeholder property — emulate it on emptiness.** The
+  font search hint is real text in the field, written in the subdued
+  theme["border"] colour under the `rendering` guard. Model it on
+  text-emptiness like HTML, never on focus: the picker auto-focuses the
+  field on open, so a focus-cleared placeholder is invisible every time
+  (that bug shipped once). keyPressed — which fires before the
+  character inserts — clears it; textChanged-to-empty restores it; and
+  textChanged must ignore the sentinel explicitly or every restore
+  re-runs the filter.
 - Layout metrics (appfont units) convert correctly via
   `convertSizeToPixel(..., APPFONT)` — scale factors came out as
   (2.15, 2.00) on a Retina Mac; do not "fix" them.
