@@ -22,25 +22,162 @@ MESSAGES = {
 }
 
 
+# ── macOS wheel interception: -[NSApplication sendEvent:] swizzle ────
+# A local NSEvent monitor never fires under LibreOffice: the debug-armed
+# user session showed the monitor attaching cleanly yet zero events
+# arriving, because VCL pumps AppKit through its own manual loop and
+# macOS does not consult local monitors there. sendEvent: is the
+# chokepoint every *dispatched* AppKit event passes through, however the
+# loop is pumped, so the swizzle sees the events instead. Install on
+# show(), restore on hide(), so the per-event Python overhead only
+# exists while the picker is open. There is no pyobjc in the bundled
+# Python, so the IMP is a plain ctypes CFUNCTYPE and every ObjC call
+# goes through per-invocation-configured objc_msgSend, mirroring the
+# established chrome/cursor code in MiniToolbarService.py (NOTES.md
+# ABI rules). The state is module-level and never freed: our IMP and
+# the original IMP we chain to must outlive any single picker.
+
+_MAC_SCROLL_EVENT_TYPE = 22  # NSEventTypeScrollWheel
+_MAC_SWIZZLE = None
+
+
+def _mac_swizzle_state(wheel):
+    """Build the swizzle machinery once per session; None if setup failed.
+
+    A failure is debug-logged via the wheel and simply degrades to the
+    wheel-less behaviour; the build is retried on the next picker open.
+    """
+    global _MAC_SWIZZLE
+    if _MAC_SWIZZLE is not None:
+        return _MAC_SWIZZLE
+    try:
+        import ctypes
+        import ctypes.util
+        import platform
+
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        # Link AppKit so NSApplication exists; classes resolve via libobjc.
+        ctypes.cdll.LoadLibrary(ctypes.util.find_library("AppKit"))
+        cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+        cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics"))
+        # Pointer-returning functions need explicit c_void_p restypes;
+        # ctypes otherwise truncates 64-bit pointers to 32-bit ints.
+        VP = ctypes.c_void_p
+        objc.objc_getClass.restype = VP
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        sel = objc.sel_registerName
+        sel.restype = VP
+        sel.argtypes = [ctypes.c_char_p]
+        objc.class_getInstanceMethod.restype = VP
+        objc.class_getInstanceMethod.argtypes = [VP, VP]
+        objc.method_getImplementation.restype = VP
+        objc.method_getImplementation.argtypes = [VP]
+        objc.method_setImplementation.restype = VP
+        objc.method_setImplementation.argtypes = [VP, VP]
+
+        def sel_(name):
+            return VP(sel(name))
+
+        send = objc.objc_msgSend
+
+        def call(restype, argtypes, *args):
+            # objc_msgSend is variadic; ctypes shares one _FuncPtr per
+            # symbol, so configure the signature per invocation.
+            send.restype = restype
+            send.argtypes = argtypes
+            return send(*args)
+
+        arm64 = platform.machine() == "arm64"
+
+        def delta_y(event):
+            # deltaY returns double: plain msgSend on arm64, the
+            # float-return variant on x86_64 (NOTES.md ABI rules).
+            if arm64:
+                return call(ctypes.c_double, [VP, VP], event, sel_(b"deltaY"))
+            fpret = objc.objc_msgSend_fpret
+            fpret.restype = ctypes.c_double
+            fpret.argtypes = [VP, VP]
+            return fpret(event, sel_(b"deltaY"))
+
+        class CGPoint(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        cg.CGEventCreate.restype = VP
+        cg.CGEventCreate.argtypes = [VP]
+        cg.CGEventGetLocation.restype = CGPoint
+        cg.CGEventGetLocation.argtypes = [VP]
+        cf.CFRelease.restype = None
+        cf.CFRelease.argtypes = [VP]
+
+        def cursor():
+            """Global cursor in top-left screen points — the same space
+            a top-level VCL window's getPosSize() reports (NOTES.md)."""
+            event = VP(cg.CGEventCreate(None))
+            if not event:
+                return None
+            try:
+                return cg.CGEventGetLocation(event)
+            finally:
+                cf.CFRelease(event)
+
+        state = {"wheel": None, "installed": False, "objc": objc,
+                 "call": call, "sel_": sel_,
+                 "delta_y": delta_y, "cursor": cursor}
+        cls = objc.objc_getClass(b"NSApplication")
+        method = objc.class_getInstanceMethod(cls, sel_(b"sendEvent:"))
+        if not method:
+            wheel.picker.owner._dbg("wheel mac: no sendEvent: method")
+            return None
+        original = objc.method_getImplementation(method)
+        if not original:
+            wheel.picker.owner._dbg("wheel mac: no sendEvent: implementation")
+            return None
+        # The original IMP we chain to for every event; kept callable
+        # and referenced for the life of the process.
+        chain = ctypes.CFUNCTYPE(None, VP, VP, VP)(original)
+
+        def send_event_imp(app, cmd, event):
+            # Runs inside a native callback on the app's main thread:
+            # never let an exception escape, and always chain below.
+            holder = None
+            try:
+                holder = state["wheel"]
+                if (state["installed"] and event and holder is not None
+                        and holder.rect is not None
+                        and state["call"](ctypes.c_long, [VP, VP], event,
+                                          state["sel_"](b"type"))
+                        == _MAC_SCROLL_EVENT_TYPE):
+                    holder._mac_scroll(event)
+            except Exception:
+                try:
+                    if holder is not None:
+                        holder._dbg_exc("wheel mac imp err")
+                except Exception:
+                    pass
+            # ALWAYS chain — sendEvent: must dispatch every event; the
+            # swizzle only observes, never swallows.
+            chain(app, cmd, event)
+
+        imp = ctypes.CFUNCTYPE(None, VP, VP, VP)(send_event_imp)
+        state.update({"method": method, "original": original,
+                      "chain": chain, "imp": imp})
+        _MAC_SWIZZLE = state
+    except Exception:
+        wheel._dbg_exc("wheel mac swizzle build err")
+    return _MAC_SWIZZLE
+
+
 class WheelInput:
     """Subclass only this popup, on its owning UI thread; keep the callback alive."""
-    # macOS: NSEventTypeScrollWheel is 22, so NSEventMaskScrollWheel
-    # (the local-monitor mask) is 1 << 21.
-    MAC_SCROLL_MASK = 1 << 21
-    # BLOCK_IS_GLOBAL: the blocks runtime never copies or disposes such a
-    # block, so AppKit can hold the handler while it lives in Python.
-    MAC_BLOCK_IS_GLOBAL = 1 << 28
 
     def __init__(self, picker):
         self.picker = picker
         self.hwnd = None
         self.remainder = 0
-        # macOS local-monitor state: .rect caches the open picker's
-        # on-screen position, .token is the monitor handle, .mac holds the
-        # ctypes/Block bridge built once by _mac_bridge().
+        # macOS swizzle state: .rect caches the open picker's on-screen
+        # position, .token marks that this wheel installed the swizzle.
         self.token = None
         self.rect = None
-        self.mac = None
         self.mac_seen = False
 
     def feed(self, delta, lines=3):
@@ -103,18 +240,16 @@ class WheelInput:
         if self.hwnd and self.lib.RemoveWindowSubclass(self.hwnd, self.callback, id(self)):
             self.hwnd = None
 
-    # ── macOS: local NSEvent monitor ────────────────────────────────
+    # ── macOS: sendEvent: swizzle ───────────────────────────────────
     # getWindowHandle() is None on macOS (NOTES.md): the Windows popup
-    # subclass cannot exist there and the wheel is simply dead. A local
-    # event monitor needs no accessibility permission and fires on the
-    # app's own main thread — VCL pumps its events through NSApplication,
-    # so the handler runs on the VCL main thread and UNO dispatch is safe.
-    # Still, every callback guards its whole body: a Python exception
-    # escaping a native callback kills the process (NOTES.md). The bundled
-    # Python has no pyobjc, so the handler block is hand-built from
-    # libsystem_blocks primitives and every ObjC call goes through
-    # per-invocation-configured objc_msgSend, mirroring the established
-    # chrome/cursor code in MiniToolbarService.py.
+    # subclass cannot exist there and the wheel is simply dead. The
+    # interception point is -[NSApplication sendEvent:] — swizzled in
+    # attach_mac() (install) and detach_mac() (restore); see the module
+    # level _mac_swizzle_state for the machinery and the full story.
+    # The IMP runs on the app's main thread — the VCL main thread — so
+    # UNO dispatch is safe, but every callback still guards its whole
+    # body: a Python exception escaping a native callback kills the
+    # process (NOTES.md).
 
     def _dbg_exc(self, label):
         """Debug-log a caught exception; never let the logging itself raise."""
@@ -124,194 +259,76 @@ class WheelInput:
         except Exception:
             pass
 
-    def _mac_bridge(self):
-        """Build the ctypes/Block machinery once; None if anything failed.
-
-        The returned dict keeps the callback, descriptor and Block struct
-        referenced for as long as the monitor may exist (NOTES.md GC rule);
-        this instance lives inside the long-lived service via the picker.
-        A failure just degrades to the previous wheel-less behaviour.
-        """
-        if self.mac is not None:
-            return self.mac
-        try:
-            import ctypes
-            import ctypes.util
-            import platform
-
-            objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
-            # Link AppKit so NSEvent exists; classes resolve via libobjc.
-            ctypes.cdll.LoadLibrary(ctypes.util.find_library("AppKit"))
-            cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
-            cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics"))
-            blocks = ctypes.CDLL("/usr/lib/system/libsystem_blocks.dylib")
-            # Pointer-returning functions need explicit c_void_p restypes;
-            # ctypes otherwise truncates 64-bit pointers to 32-bit ints.
-            objc.objc_getClass.restype = ctypes.c_void_p
-            objc.objc_getClass.argtypes = [ctypes.c_char_p]
-            sel = objc.sel_getUid
-            sel.restype = ctypes.c_void_p
-            sel.argtypes = [ctypes.c_char_p]
-
-            def sel_(name):
-                return ctypes.c_void_p(sel(name))
-
-            send = objc.objc_msgSend
-
-            def call(restype, argtypes, *args):
-                # objc_msgSend is variadic; ctypes shares one _FuncPtr per
-                # symbol, so configure the signature per invocation.
-                send.restype = restype
-                send.argtypes = argtypes
-                return send(*args)
-
-            arm64 = platform.machine() == "arm64"
-
-            def delta_y(event):
-                # deltaY returns double: plain msgSend on arm64, the
-                # float-return variant on x86_64 (NOTES.md ABI rules).
-                if arm64:
-                    return call(ctypes.c_double, [ctypes.c_void_p, ctypes.c_void_p],
-                                event, sel_(b"deltaY"))
-                fpret = objc.objc_msgSend_fpret
-                fpret.restype = ctypes.c_double
-                fpret.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-                return fpret(event, sel_(b"deltaY"))
-
-            class CGPoint(ctypes.Structure):
-                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
-
-            cg.CGEventCreate.restype = ctypes.c_void_p
-            cg.CGEventCreate.argtypes = [ctypes.c_void_p]
-            cg.CGEventGetLocation.restype = CGPoint
-            cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
-            cf.CFRelease.restype = None
-            cf.CFRelease.argtypes = [ctypes.c_void_p]
-
-            def cursor():
-                """Global cursor in top-left screen points — the same space
-                a top-level VCL window's getPosSize() reports (NOTES.md)."""
-                event = ctypes.c_void_p(cg.CGEventCreate(None))
-                if not event:
-                    return None
-                try:
-                    return cg.CGEventGetLocation(event)
-                finally:
-                    cf.CFRelease(event)
-
-            callback_type = ctypes.CFUNCTYPE(ctypes.c_void_p,
-                                             ctypes.c_void_p, ctypes.c_void_p)
-
-            def invoke(block, event):
-                # Inside a native callback: never let an exception escape.
-                try:
-                    self._mac_scroll(event)
-                except Exception:
-                    pass
-                # Always pass the event through: the picker's own views
-                # ignore scroll events, and returning NULL would swallow
-                # wheel scrolling for the rest of the application.
-                return event
-
-            class BlockDescriptor(ctypes.Structure):
-                _fields_ = [("reserved", ctypes.c_ulonglong),
-                            ("size", ctypes.c_ulonglong),
-                            ("copy_helper", ctypes.c_void_p),
-                            ("dispose_helper", ctypes.c_void_p)]
-
-            class Block(ctypes.Structure):
-                _fields_ = [("isa", ctypes.c_void_p),
-                            ("flags", ctypes.c_int),
-                            ("reserved", ctypes.c_int),
-                            ("invoke", ctypes.c_void_p),
-                            ("descriptor", ctypes.c_void_p)]
-
-            # A compiled global block stores the ADDRESS of the symbol in
-            # its isa (verified against clang output); in_dll().value reads
-            # the symbol's contents instead and would crash AppKit.
-            concrete = ctypes.addressof(
-                ctypes.c_void_p.in_dll(blocks, "_NSConcreteGlobalBlock"))
-            callback = callback_type(invoke)
-            descriptor = BlockDescriptor(0, ctypes.sizeof(Block), None, None)
-            block = Block(concrete, self.MAC_BLOCK_IS_GLOBAL, 0,
-                          ctypes.cast(callback, ctypes.c_void_p),
-                          ctypes.addressof(descriptor))
-            self.mac = {
-                "objc": objc, "call": call, "sel_": sel_,
-                "delta_y": delta_y, "cursor": cursor,
-                "callback": callback, "descriptor": descriptor, "block": block,
-            }
-        except Exception:
-            self._dbg_exc("wheel mac bridge err")
-        return self.mac
-
     def attach_mac(self):
-        """Install the local scroll-wheel monitor (macOS only, idempotent)."""
+        """Install the sendEvent: swizzle (macOS only, idempotent)."""
         if sys.platform != "darwin" or self.token:
             return
         try:
             import ctypes
-            bridge = self._mac_bridge()
-            if bridge is None:
+            state = _mac_swizzle_state(self)
+            if state is None:
                 return
-            event_class = bridge["objc"].objc_getClass(b"NSEvent")
-            if not event_class:
-                self.picker.owner._dbg("wheel mac: no NSEvent class")
+            if state["installed"]:
+                # Already intercepting (the picker reopened before hide).
+                state["wheel"] = self
+                self.token = state["original"]
                 return
-            # The monitor API is a class method on NSEvent itself, not on
-            # NSApplication (the receivers differ; verified on this OS).
-            token = bridge["call"](
-                ctypes.c_void_p,
-                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_void_p],
-                event_class,
-                bridge["sel_"](b"addLocalMonitorForEventsMatchingMask:handler:"),
-                self.MAC_SCROLL_MASK, ctypes.addressof(bridge["block"]))
-            if not token:
-                self.picker.owner._dbg("wheel mac: monitor rejected")
+            # method_setImplementation returns the previous IMP, which is
+            # what detach_mac restores; state["original"] stays as backup.
+            previous = state["objc"].method_setImplementation(
+                state["method"], ctypes.cast(state["imp"], ctypes.c_void_p))
+            if not previous:
+                self.picker.owner._dbg("wheel mac: setImplementation failed")
                 return
-            self.token = token
+            state["installed"] = True
+            state["wheel"] = self
+            self.token = previous
             self.remainder = 0
             self.mac_seen = False
-            self.picker.owner._dbg("wheel mac: monitor attached")
+            self.picker.owner._dbg("wheel mac: swizzle installed")
         except Exception:
             self._dbg_exc("wheel mac attach err")
 
     def detach_mac(self):
-        """Remove the monitor and forget the picker rect (macOS, idempotent)."""
+        """Restore the original IMP and forget the rect (macOS, idempotent)."""
         self.rect = None
         self.remainder = 0
         token, self.token = self.token, None
-        if sys.platform != "darwin" or not token or not self.mac:
+        if sys.platform != "darwin" or not token:
             return
         try:
             import ctypes
-            bridge = self.mac
-            event_class = bridge["objc"].objc_getClass(b"NSEvent")
-            if event_class:
-                bridge["call"](None,
-                               [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p],
-                               event_class, bridge["sel_"](b"removeMonitor:"), token)
-                self.picker.owner._dbg("wheel mac: monitor detached")
+            state = _MAC_SWIZZLE
+            if state is None or not state["installed"]:
+                return
+            state["objc"].method_setImplementation(
+                state["method"], state["original"])
+            state["installed"] = False
+            state["wheel"] = None
+            self.picker.owner._dbg("wheel mac: swizzle restored")
         except Exception:
             self._dbg_exc("wheel mac detach err")
 
     def _mac_scroll(self, event):
-        """Consume one scroll event seen by the monitor (macOS).
+        """Consume one scroll event seen by the swizzled sendEvent: (macOS).
 
         Fast guards only until the cursor is confirmed inside the open
         picker; all real work defers to queue_scroll's AsyncCallback
         dispatch, so no UNO call happens synchronously here.
         """
         try:
-            if self.token is None or self.rect is None or self.mac is None:
+            if self.token is None or self.rect is None:
                 return
-            point = self.mac["cursor"]()
+            state = _MAC_SWIZZLE
+            if state is None:
+                return
+            point = state["cursor"]()
             if point is None:
                 return
             x, y, w, h = self.rect
             if not (x <= point.x < x + w and y <= point.y < y + h):
                 return
-            dy = self.mac["delta_y"](event)
+            dy = state["delta_y"](event)
             # deltaY is in lines for wheel mice and trackpads alike (AppKit
             # scales precise pixel deltas to lines itself — verified), so
             # fractional trackpad deltas accumulate naturally.
@@ -330,7 +347,7 @@ class WheelInput:
                     # moves 3 rows per notch.
                     self.picker.queue_scroll(-notches * 3)
         except Exception:
-            pass  # never propagate out of the native block callback
+            pass  # never propagate out of the native callback
 
 
 class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListener, XTextListener, XFocusListener, XCallback):
@@ -492,9 +509,9 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             if sys.platform == "darwin":
                 try:
                     # Top-level VCL windows report absolute screen points on
-                    # macOS (NOTES.md) — the same space the monitor's
+                    # macOS (NOTES.md) — the same space the swizzle's
                     # CGEventGetLocation cursor read uses — so this rect
-                    # localises the wheel monitor to the open picker.
+                    # localises wheel events to the open picker.
                     pos = self.dialog.getPosSize()
                     self.wheel.rect = (pos.X, pos.Y, size.Width, size.Height)
                 except Exception:
