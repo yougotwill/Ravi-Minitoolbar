@@ -132,8 +132,22 @@ The shipped solution keeps the titled window and makes the strip invisible:
   stacking. What works: render the toolbar background plus the rounded,
   bordered frame as one SVG in dialog units and set it as the dialog
   model's `Graphic` (`ImageScaleMode = 2`) — it is the dialog's own
-  background, so it is always beneath every control, and the field and
-  arrow stay plain borderless controls inset by `FP = 2` units.
+  background, so it is always beneath every control, and the field
+  stays a plain borderless control inset by `FP = 2` units.
+- **Size field and family arrow (r15 -> r18).** macOS fixes the native
+  ComboBox height: setting a taller `Height` on the size combo only moved
+  it up. So the size combo is borderless too and gets its own frame in
+  the same background graphic. Its native arrow cannot be restyled, so
+  the family arrow imitates it: a tile (`arrow_tile`/`arrow_fg` in
+  THEMES, colours and 22x11px triangle sampled from screenshots of the
+  native arrow) painted into the background. A rounded rect inside an
+  image control rendered with square corners and a native push button
+  always draws a bevel, hence no arrow control at all: a `RegionClick`
+  mouse listener on the dialog opens the picker when the tile area is
+  clicked (pixel region from `_get_scale_factors()` at click time). The
+  cost is no tooltip or hover state on the arrow. To tune the look,
+  sample real pixels from a screenshot (a pure-Python PNG decode is
+  enough) instead of eyeballing.
 - **macOS rows start at y = 0.** The blended title strip is the top
   padding, so anything that extends above the control row (like the
   frame's margin) is clipped by the window. The family frame needs

@@ -152,6 +152,9 @@ THEMES = {
         # native wells on the strip.
         "input_bg": 0x1E1E1F,
         "input_text": 0xF1F2F3,
+        # Family-field arrow tile, sampled from the native size combo arrow.
+        "arrow_tile": 0x313031,
+        "arrow_fg": 0xFFFFFF,
         "active_bg": 0x355A3C,
         "active_text": 0xB5E7BF,
         "hover_bg": 0x383D41,
@@ -169,6 +172,8 @@ THEMES = {
         # #FFFFFF (user decision, r11), brighter than toolbar_bg.
         "input_bg": 0xFFFFFF,
         "input_text": 0x25292D,
+        "arrow_tile": 0xEBEBEB,
+        "arrow_fg": 0x000000,
         "active_bg": 0xD8EFDE,
         "active_text": 0x1E6534,
         "hover_bg": 0xE7EBED,
@@ -465,6 +470,34 @@ class FL(unohelper.Base, XFocusListener):
     def focusLost(self, e):
         self.fn(e)
     def disposing(self, e):
+        pass
+
+
+class RegionClick(unohelper.Base, XMouseListener):
+    """Click target for an area painted into the dialog background."""
+    def __init__(self, region, action):
+        self.region, self.action, self.pressed = region, action, False
+
+    def _inside(self, event):
+        x0, y0, x1, y1 = self.region()
+        return x0 <= event.X < x1 and y0 <= event.Y < y1
+
+    def mousePressed(self, event):
+        from com.sun.star.awt.MouseButton import LEFT
+        self.pressed = bool(event.Buttons & LEFT) and self._inside(event)
+
+    def mouseReleased(self, event):
+        pressed, self.pressed = self.pressed, False
+        if pressed and self._inside(event):
+            self.action()
+
+    def mouseEntered(self, event):
+        pass
+
+    def mouseExited(self, event):
+        self.pressed = False
+
+    def disposing(self, event):
         pass
 
 
@@ -2296,7 +2329,9 @@ class MiniToolbarExtension(
         # r14: the family field + arrow sit inside a rounded, bordered
         # backdrop FP units larger on every side. FW is its total width.
         FP = 2
-        FW = CW + 2 * FP
+        RP = 2  # extra padding right of the arrow tile
+        FW = CW + 2 * FP + RP
+        SW = CSW + 2 * FP  # size field frame width
         if sys.platform == "darwin":
             # macOS rows start at y=0 (the blended title strip is the top
             # padding), so the frame's FP margin would fall outside the
@@ -2344,19 +2379,16 @@ class MiniToolbarExtension(
         except:
             pass
         model.insertByName("FontCombo", cm)
-        drop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
-        drop.Name, drop.Label = "FontDrop", "▾"
-        drop.PositionX, drop.PositionY = PAD + FP + CW - 10, YY
-        drop.Width, drop.Height = 10, CH
-        drop.Tabstop = False
-        drop.BackgroundColor, drop.TextColor = theme["input_bg"], theme["input_text"]
-        drop.HelpText = self._tr("font_name")
-        model.insertByName("FontDrop", drop)
+        # r18: the arrow tile is painted into the dialog background (image
+        # controls would not round the tile's corners); a click region on
+        # the dialog opens the picker. Tile geometry in dialog units:
+        ARW, ARH = 7.5, 10.5
+        arrow = (PAD + FP + CW - 7, YY + (CH - ARH) / 2, ARW, ARH)
 
         # Font Size combo
         csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
         csm.Name = "SizeCombo"
-        csm.PositionX = PAD + FW + PICKER_GAP
+        csm.PositionX = PAD + FW + PICKER_GAP + FP
         csm.PositionY = YY
         csm.Width = CSW
         csm.Height = CH
@@ -2365,7 +2397,7 @@ class MiniToolbarExtension(
             csm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
         except Exception:
             pass  # not supported on this control model
-        csm.Border = 1  # r12 experiment: native (rounded on macOS) frame
+        csm.Border = 0  # r16: the background frame supplies the rounded border
         csm.Dropdown = True
         csm.LineCount = 12
         csm.TabIndex = 1
@@ -2397,7 +2429,7 @@ class MiniToolbarExtension(
             ("Clr",  "\u2715",  ".uno:ResetAttributes", False),
             ("More", "\u2026", "menu:more", False),
         ]
-        x = PAD + FW + PICKER_GAP + CSW + GAP
+        x = PAD + FW + PICKER_GAP + SW + GAP
         for name, label, cmd, bold in btns:
             if name in ("Bold", "Align", "Fcol"):
                 separator = model.createInstance("com.sun.star.awt.UnoControlFixedTextModel")
@@ -2415,10 +2447,14 @@ class MiniToolbarExtension(
         # order on repaint and hid the field).
         try:
             W, H = int(model.Width), int(model.Height)
+            frames = ((PAD, YY - FP, FW, CH + 2 * FP),
+                      (PAD + FW + PICKER_GAP, YY - FP, SW, CH + 2 * FP))
             graphic = self._graphic(
-                ("ToolbarBg", W, H, FW, CH, FP, theme["toolbar_bg"], theme["input_bg"], theme["border"], PAD, YY),
-                lambda: _visuals.toolbar_bg_svg(W, H, theme["toolbar_bg"], theme["input_bg"], theme["border"],
-                                                PAD, YY - FP, FW, CH + 2 * FP, 4))
+                ("ToolbarBg", W, H, frames, arrow, theme["toolbar_bg"], theme["input_bg"],
+                 theme["border"], theme["arrow_tile"], theme["arrow_fg"]),
+                lambda: _visuals.toolbar_bg_svg(W, H, theme["toolbar_bg"], theme["input_bg"],
+                                                theme["border"], frames, 4,
+                                                ((*arrow, theme["arrow_tile"], theme["arrow_fg"]),)))
             model.Graphic = graphic
             model.ImageScaleMode = 2  # com.sun.star.awt.ImageScaleMode.ANISOTROPIC
         except Exception:
@@ -2427,7 +2463,7 @@ class MiniToolbarExtension(
         tk = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", self.ctx)
         self.dialog.createPeer(tk, None)
         self._dialog_theme_name = theme_name
-        self._style_button_peers(self.dialog, ["FontDrop"] + [item[0] for item in btns])
+        self._style_button_peers(self.dialog, [item[0] for item in btns])
 
         # Font combo listeners
         cc = self.dialog.getControl("FontCombo")
@@ -2435,7 +2471,12 @@ class MiniToolbarExtension(
         # preview list must never apply an incomplete name on focus loss.
         al = AL(lambda e: self.font_picker.show())
         self._lsnr.append(al)
-        self.dialog.getControl("FontDrop").addActionListener(al)
+        def _arrow_region(a=arrow):
+            fx, fy = self._get_scale_factors()
+            return (a[0] * fx, a[1] * fy, (a[0] + a[2]) * fx, (a[1] + a[3]) * fy)
+        region = RegionClick(_arrow_region, lambda: self.font_picker.show())
+        self._lsnr.append(region)
+        self.dialog.addMouseListener(region)
         cc.addKeyListener(self)
         cc.addFocusListener(self.font_picker)
 

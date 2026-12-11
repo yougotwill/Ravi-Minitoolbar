@@ -45,16 +45,24 @@ def button_svg(name, foreground, background, pixels, marker=None, outline=None):
             f'<g transform="translate(5 4) scale(.9167)">{indicator}</g></svg>').encode('utf-8')
 
 
-def toolbar_bg_svg(width, height, strip, fill, border, fx, fy, fw, fh, radius):
+def toolbar_bg_svg(width, height, strip, fill, border, frames, radius, tiles=()):
     """Toolbar background (all in dialog units) with a rounded, bordered
-    frame for the font field. Drawn as the dialog's own background so it is
-    always beneath every control."""
+    frame per (x, y, w, h) in `frames`, plus arrow tiles per
+    (x, y, w, h, tile_colour, arrow_colour) in `tiles`. Drawn as the
+    dialog's own background so it is always beneath every control."""
     k = 8  # raster oversampling; the dialog scales the graphic to fit
+    boxes = ''.join(
+        f'<rect x="{x + .25}" y="{y + .25}" width="{w - .5}" height="{h - .5}" rx="{radius}" '
+        f'fill="#{fill:06x}" stroke="#{border:06x}" stroke-width=".5"/>'
+        for x, y, w, h in frames)
+    for x, y, w, h, tile, fg in tiles:
+        tw, th = 5.5, 2.75  # native size combo arrow, in dialog units
+        tx, ty = x + (w - tw) / 2, y + (h - th) / 2 - .4
+        boxes += (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2.6" fill="#{tile:06x}"/>'
+                  f'<path d="M{tx:.2f} {ty:.2f}h{tw}l-{tw / 2} {th}z" fill="#{fg:06x}"/>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width * k}" height="{height * k}" '
             f'viewBox="0 0 {width} {height}">'
-            f'<rect width="{width}" height="{height}" fill="#{strip:06x}"/>'
-            f'<rect x="{fx + .25}" y="{fy + .25}" width="{fw - .5}" height="{fh - .5}" rx="{radius}" '
-            f'fill="#{fill:06x}" stroke="#{border:06x}" stroke-width=".5"/></svg>').encode('utf-8')
+            f'<rect width="{width}" height="{height}" fill="#{strip:06x}"/>{boxes}</svg>').encode('utf-8')
 
 
 def swatch_svg(color, border, background, pixels):
