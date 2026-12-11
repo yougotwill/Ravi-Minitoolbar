@@ -146,9 +146,9 @@ THEMES = {
         "toolbar_bg": 0x242628,
         "button_bg": 0x242628,
         "button_text": 0xF1F2F3,
-        # Input boxes stay DARK on the dark strip (user decision, r7), but
-        # derived from the r5 palette (r8): the raised grey + button text.
-        "input_bg": 0x383D41,
+        # r9 treatment: the toolbar fields are surface-filled
+        # (toolbar_bg) with hover-tone outlines; input_bg is gone and
+        # only input_text remains as their text colour.
         "input_text": 0xF1F2F3,
         "active_bg": 0x355A3C,
         "active_text": 0xB5E7BF,
@@ -163,8 +163,7 @@ THEMES = {
         "toolbar_bg": 0xF6F7F8,
         "button_bg": 0xF6F7F8,
         "button_text": 0x25292D,
-        # Same r8 derivation: the palette's raised grey + button text.
-        "input_bg": 0xE7EBED,
+        # Same r9 treatment: surface fill + hover outline, no input_bg.
         "input_text": 0x25292D,
         "active_bg": 0xD8EFDE,
         "active_text": 0x1E6534,
@@ -2283,6 +2282,9 @@ class MiniToolbarExtension(
         DH = L_HEIGHT if lg else N_HEIGHT
         YY = L_Y if lg else N_Y
         GAP = 2
+        # The family/size pickers get a wider seam now that the fields
+        # are visually distinct (r9); the size->buttons seam keeps GAP.
+        PICKER_GAP = 4
         CSW = 30 if lg else 24
         # Left/right padding: on macOS half the strip/pad band height
         # (~16px) so the margins read consistent without over-widening.
@@ -2321,26 +2323,32 @@ class MiniToolbarExtension(
             cm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
         except Exception:
             pass  # not supported on this control model
+        # Surface fill with a hover-tone outline (user treatment, r9);
+        # Border=1 only where the model accepts BorderColor (LO 7.4+).
         try:
-            cm.BackgroundColor = theme["input_bg"]
+            cm.BackgroundColor = theme["toolbar_bg"]
             cm.TextColor = theme["input_text"]
             cm.HelpText = self._tr("font_name")
         except:
             pass
+        if self._set_outline_color("FontCombo", cm, theme["hover_bg"]):
+            cm.Border = 1
         model.insertByName("FontCombo", cm)
         drop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
         drop.Name, drop.Label = "FontDrop", "▾"
         drop.PositionX, drop.PositionY = PAD + CW - 10, YY
         drop.Width, drop.Height = 10, CH
         drop.Tabstop = False
-        drop.BackgroundColor, drop.TextColor = theme["input_bg"], theme["input_text"]
+        drop.BackgroundColor, drop.TextColor = theme["toolbar_bg"], theme["input_text"]
         drop.HelpText = self._tr("font_name")
+        if self._set_outline_color("FontDrop", drop, theme["hover_bg"]):
+            drop.Border = 1
         model.insertByName("FontDrop", drop)
 
         # Font Size combo
         csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
         csm.Name = "SizeCombo"
-        csm.PositionX = PAD + CW + GAP
+        csm.PositionX = PAD + CW + PICKER_GAP
         csm.PositionY = YY
         csm.Width = CSW
         csm.Height = CH
@@ -2356,11 +2364,13 @@ class MiniToolbarExtension(
         csm.Tabstop = True
         csm.StringItemList = tuple(COMMON_SIZES)
         try:
-            csm.BackgroundColor = theme["input_bg"]
+            csm.BackgroundColor = theme["toolbar_bg"]
             csm.TextColor = theme["input_text"]
             csm.HelpText = self._tr("font_size")
         except:
             pass
+        if self._set_outline_color("SizeCombo", csm, theme["hover_bg"]):
+            csm.Border = 1
         model.insertByName("SizeCombo", csm)
 
         # Button definitions: (name, label, cmd_or_action, bold)
@@ -2381,7 +2391,7 @@ class MiniToolbarExtension(
             ("Clr",  "\u2715",  ".uno:ResetAttributes", False),
             ("More", "\u2026", "menu:more", False),
         ]
-        x = PAD + CW + GAP + CSW + GAP
+        x = PAD + CW + PICKER_GAP + CSW + GAP
         for name, label, cmd, bold in btns:
             if name in ("Bold", "Align", "Fcol"):
                 separator = model.createInstance("com.sun.star.awt.UnoControlFixedTextModel")
@@ -2777,6 +2787,23 @@ class MiniToolbarExtension(
                     setattr(model, name, value)
             except Exception:
                 pass
+
+    def _set_outline_color(self, name, model, colour):
+        """Set BorderColor (available on these models since LO 7.4) and
+        read it back through the model.
+
+        Returns False (and debug-logs the control name) when the property
+        is unsupported or ignored, so the caller keeps Border=0 — surface
+        fill only, never a native grey border.
+        """
+        try:
+            model.BorderColor = colour
+            if int(model.BorderColor) == int(colour):
+                return True
+        except Exception:
+            pass
+        self._dbg(f"outline unsupported: {name}")
+        return False
 
     def _show_align_popup(self):
         self.font_picker.hide()
