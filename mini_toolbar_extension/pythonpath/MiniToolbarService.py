@@ -2326,13 +2326,17 @@ class MiniToolbarExtension(
         # Left/right padding: on macOS half the strip/pad band height
         # (~16px) so the margins read consistent without over-widening.
         PAD = 8 if sys.platform == "darwin" else 4
-        # r14: the family field + arrow sit inside a rounded, bordered
-        # backdrop FP units larger on every side. FW is its total width.
-        FP = 2
-        RP = 2  # extra padding right of the arrow tile
+        # macOS only: the family and size fields sit inside rounded, bordered
+        # frames painted into the dialog background, with a tile arrow that
+        # imitates the native size-combo arrow. Other platforms render the
+        # native controls differently and keep the plain borderless fields
+        # with the native arrow button, so every padding below is zero there.
+        FRAMED = sys.platform == "darwin"
+        FP = 2 if FRAMED else 0  # frame padding on every side of a field
+        RP = 2 if FRAMED else 0  # extra padding right of the arrow tile
         FW = CW + 2 * FP + RP
         SW = CSW + 2 * FP  # size field frame width
-        if sys.platform == "darwin":
+        if FRAMED:
             # macOS rows start at y=0 (the blended title strip is the top
             # padding), so the frame's FP margin would fall outside the
             # window and clip. Make room above and below the whole row.
@@ -2379,11 +2383,21 @@ class MiniToolbarExtension(
         except:
             pass
         model.insertByName("FontCombo", cm)
-        # r18: the arrow tile is painted into the dialog background (image
-        # controls would not round the tile's corners); a click region on
-        # the dialog opens the picker. Tile geometry in dialog units:
-        ARW, ARH = 7.5, 10.5
-        arrow = (PAD + FP + CW - 7, YY + (CH - ARH) / 2, ARW, ARH)
+        if FRAMED:
+            # r18: the arrow tile is painted into the dialog background
+            # (image controls would not round the tile's corners); a click
+            # region on the dialog opens the picker. Geometry in dialog units:
+            ARW, ARH = 7.5, 10.5
+            arrow = (PAD + FP + CW - 7, YY + (CH - ARH) / 2, ARW, ARH)
+        else:
+            drop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
+            drop.Name, drop.Label = "FontDrop", "▾"
+            drop.PositionX, drop.PositionY = PAD + CW - 10, YY
+            drop.Width, drop.Height = 10, CH
+            drop.Tabstop = False
+            drop.BackgroundColor, drop.TextColor = theme["input_bg"], theme["input_text"]
+            drop.HelpText = self._tr("font_name")
+            model.insertByName("FontDrop", drop)
 
         # Font Size combo
         csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
@@ -2445,25 +2459,26 @@ class MiniToolbarExtension(
         # painted into the dialog's own background image, so it is always
         # under every control (a separate backdrop control lost the stacking
         # order on repaint and hid the field).
-        try:
-            W, H = int(model.Width), int(model.Height)
-            frames = ((PAD, YY - FP, FW, CH + 2 * FP),
-                      (PAD + FW + PICKER_GAP, YY - FP, SW, CH + 2 * FP))
-            graphic = self._graphic(
-                ("ToolbarBg", W, H, frames, arrow, theme["toolbar_bg"], theme["input_bg"],
-                 theme["border"], theme["arrow_tile"], theme["arrow_fg"]),
-                lambda: _visuals.toolbar_bg_svg(W, H, theme["toolbar_bg"], theme["input_bg"],
-                                                theme["border"], frames, 4,
-                                                ((*arrow, theme["arrow_tile"], theme["arrow_fg"]),)))
-            model.Graphic = graphic
-            model.ImageScaleMode = 2  # com.sun.star.awt.ImageScaleMode.ANISOTROPIC
-        except Exception:
-            log("Toolbar background artwork unavailable")
+        if FRAMED:
+            try:
+                W, H = int(model.Width), int(model.Height)
+                frames = ((PAD, YY - FP, FW, CH + 2 * FP),
+                          (PAD + FW + PICKER_GAP, YY - FP, SW, CH + 2 * FP))
+                graphic = self._graphic(
+                    ("ToolbarBg", W, H, frames, arrow, theme["toolbar_bg"], theme["input_bg"],
+                     theme["border"], theme["arrow_tile"], theme["arrow_fg"]),
+                    lambda: _visuals.toolbar_bg_svg(W, H, theme["toolbar_bg"], theme["input_bg"],
+                                                    theme["border"], frames, 4,
+                                                    ((*arrow, theme["arrow_tile"], theme["arrow_fg"]),)))
+                model.Graphic = graphic
+                model.ImageScaleMode = 2  # com.sun.star.awt.ImageScaleMode.ANISOTROPIC
+            except Exception:
+                log("Toolbar background artwork unavailable")
 
         tk = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", self.ctx)
         self.dialog.createPeer(tk, None)
         self._dialog_theme_name = theme_name
-        self._style_button_peers(self.dialog, [item[0] for item in btns])
+        self._style_button_peers(self.dialog, ([] if FRAMED else ["FontDrop"]) + [item[0] for item in btns])
 
         # Font combo listeners
         cc = self.dialog.getControl("FontCombo")
@@ -2471,12 +2486,15 @@ class MiniToolbarExtension(
         # preview list must never apply an incomplete name on focus loss.
         al = AL(lambda e: self.font_picker.show())
         self._lsnr.append(al)
-        def _arrow_region(a=arrow):
-            fx, fy = self._get_scale_factors()
-            return (a[0] * fx, a[1] * fy, (a[0] + a[2]) * fx, (a[1] + a[3]) * fy)
-        region = RegionClick(_arrow_region, lambda: self.font_picker.show())
-        self._lsnr.append(region)
-        self.dialog.addMouseListener(region)
+        if FRAMED:
+            def _arrow_region(a=arrow):
+                fx, fy = self._get_scale_factors()
+                return (a[0] * fx, a[1] * fy, (a[0] + a[2]) * fx, (a[1] + a[3]) * fy)
+            region = RegionClick(_arrow_region, lambda: self.font_picker.show())
+            self._lsnr.append(region)
+            self.dialog.addMouseListener(region)
+        else:
+            self.dialog.getControl("FontDrop").addActionListener(al)
         cc.addKeyListener(self)
         cc.addFocusListener(self.font_picker)
 
