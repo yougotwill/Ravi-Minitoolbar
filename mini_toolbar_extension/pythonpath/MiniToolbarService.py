@@ -25,9 +25,18 @@ _visuals_spec = importlib.util.spec_from_file_location(
     "_ravic_minitoolbar_visuals", os.path.join(os.path.dirname(__file__), "MiniToolbarVisuals.py"))
 _visuals = importlib.util.module_from_spec(_visuals_spec)
 _visuals_spec.loader.exec_module(_visuals)
+_actions_spec = importlib.util.spec_from_file_location(
+    "_ravic_minitoolbar_actions", os.path.join(os.path.dirname(__file__), "MiniToolbarActions.py"))
+_actions = importlib.util.module_from_spec(_actions_spec)
+_actions_spec.loader.exec_module(_actions)
+_fonts_spec = importlib.util.spec_from_file_location(
+    "_ravic_minitoolbar_fonts", os.path.join(os.path.dirname(__file__), "MiniToolbarFonts.py"))
+_fonts = importlib.util.module_from_spec(_fonts_spec)
+_fonts_spec.loader.exec_module(_fonts)
 from com.sun.star.task import XJobExecutor, XJob
 from com.sun.star.lang import XServiceInfo
 from com.sun.star.view import XSelectionChangeListener
+from com.sun.star.ui import XContextMenuInterceptor
 from com.sun.star.frame import XDispatchProvider, XDispatch, FeatureStateEvent
 from com.sun.star.awt import (
     XMouseListener, XMouseMotionListener, XActionListener, XItemListener,
@@ -482,7 +491,8 @@ class SelectionCallback(unohelper.Base, XCallback):
         self.owner._flush_selection_update()
 
 
-class DocumentInputHandler(unohelper.Base, XMouseClickHandler, XKeyHandler, XWindowListener):
+class DocumentInputHandler(unohelper.Base, XMouseClickHandler, XKeyHandler, XWindowListener,
+                           XContextMenuInterceptor):
     """Observe Writer input at the controller; never consume editing events."""
     def __init__(self, owner, ctrl):
         self.owner, self.ctrl = owner, ctrl
@@ -502,14 +512,20 @@ class DocumentInputHandler(unohelper.Base, XMouseClickHandler, XKeyHandler, XWin
         return False
 
     def keyPressed(self, event):
-        self.owner._document_mouse_down = False
-        self.owner.mouse_at = 0
-        self.owner._a11y_cache = None
-        self.owner.keyPressed(event)
+        self.owner._handle_key_press(event, self.ctrl)
         return False
 
     def keyReleased(self, event):
         return False
+
+    def notifyContextMenuExecute(self, event):
+        from com.sun.star.ui.ContextMenuInterceptorAction import IGNORED
+        try:
+            self.owner._suspend_for_context_menu(self.ctrl)
+        except Exception:
+            log(f"Context menu err: {traceback.format_exc()}")
+        # Observe the native menu without changing it or consuming the request.
+        return IGNORED
 
     def windowResized(self, event):
         self.owner._document_view_changed(self.ctrl)
@@ -557,6 +573,7 @@ class MiniToolbarExtension(
         self._pending_selection_ctrl = None
         self._input_handlers = {}
         self._document_mouse_down = False
+        self._context_menu_ctrl = None
         self._placement_bounds = None
         self._dragging = False
         self._drag_moved = False
@@ -574,6 +591,9 @@ class MiniToolbarExtension(
         self._last_cursor_source = "none"
         self._cfg = self._load_cfg()
         self._status_listeners = {}
+        self.actions = _actions.Actions(self)
+        self.font_picker = _fonts.FontPicker(self)
+        self._manual_visible = False
         log("--- MiniToolbar performance/selection update ---")
 
     # ── Config ──────────────────────────────────────────────────────
@@ -847,7 +867,16 @@ class MiniToolbarExtension(
     def dispatch(self, url, args):
         cmd = url.Complete
         log(f"Dispatch command: {cmd}")
-        if cmd == "org.ravic.minitoolbar.extension:Enable":
+        if cmd == "org.ravic.minitoolbar.extension:FocusToolbar":
+            self.actions.focus()
+        elif cmd == "org.ravic.minitoolbar.extension:MoreActions":
+            self.actions.show()
+        elif cmd == "org.ravic.minitoolbar.extension:ConfigureShortcuts":
+            self.actions.configure_shortcuts()
+        elif cmd == "org.ravic.minitoolbar.extension:ToggleAutomatic":
+            self.trigger("activate")
+            self._update_all_menu_states()
+        elif cmd == "org.ravic.minitoolbar.extension:Enable":
             self._cfg["enabled"] = True
             self._save_cfg()
             self._register()
@@ -961,6 +990,7 @@ class MiniToolbarExtension(
         previous = self._syncing_ui
         self._syncing_ui = True
         self._hide()
+        self.font_picker.hide(dispose=True)
         self._hide_color_popup(dispose=True)
         self._hide_align_popup(dispose=True)
         if self.dialog:
@@ -978,6 +1008,7 @@ class MiniToolbarExtension(
         self._button_visuals.clear()
         self._image_button_names.clear()
         self._graphic_cache.clear()
+        self.actions._shortcut_cache = None
         self._hovered_button = self._focused_button = None
         self._combo_committed_text = {}
         self._syncing_ui = previous
@@ -1026,7 +1057,7 @@ class MiniToolbarExtension(
                     self.active_docs[id(ctrl)] = (ctrl, tuple(windows))
                     handler = DocumentInputHandler(self, ctrl)
                     self._input_handlers[id(ctrl)] = handler
-                    for method in ("addMouseClickHandler", "addKeyHandler"):
+                    for method in ("addMouseClickHandler", "addKeyHandler", "registerContextMenuInterceptor"):
                         try:
                             getattr(ctrl, method)(handler)
                         except Exception:
@@ -1051,6 +1082,7 @@ class MiniToolbarExtension(
     def _unregister(self):
         self._pending_selection_ctrl = None
         self._document_mouse_down = False
+        self._context_menu_ctrl = None
         for ctrl, windows in tuple(self.active_docs.values()):
             self._detach_controller(ctrl, windows)
         self.active_docs.clear()
@@ -1058,9 +1090,11 @@ class MiniToolbarExtension(
         self._a11y_cache = None
 
     def _detach_controller(self, ctrl, windows):
+        if self._context_menu_ctrl == ctrl:
+            self._context_menu_ctrl = None
         handler = self._input_handlers.pop(id(ctrl), None)
         if handler is not None:
-            for method in ("removeMouseClickHandler", "removeKeyHandler"):
+            for method in ("removeMouseClickHandler", "removeKeyHandler", "releaseContextMenuInterceptor"):
                 try:
                     getattr(ctrl, method)(handler)
                 except Exception:
@@ -1084,17 +1118,53 @@ class MiniToolbarExtension(
 
     # ── XSelectionChangeListener ────────────────────────────────────
     def selectionChanged(self, event):
-        if self._busy or not self._cfg.get("enabled"):
+        if self._busy:
             return
-        if self._document_mouse_down:
+        if not self._cfg.get("enabled"):
+            if self._manual_visible:
+                self._hide()
+            return
+        if self._document_mouse_down or self._context_menu_ctrl == event.Source:
             return
         self._queue_selection_update(event.Source)
 
-    def _document_mouse_event(self, ctrl, event, released):
-        if not self._cfg.get("enabled"):
+    def _suspend_for_context_menu(self, ctrl):
+        if ctrl is None:
             return
-        from com.sun.star.awt.MouseButton import LEFT
-        if not (event.Buttons & LEFT):
+        self._pending_selection_ctrl = None
+        self._document_mouse_down = False
+        self.mouse_at = 0
+        self._a11y_cache = None
+        if self._context_menu_ctrl == ctrl:
+            return
+        # Writer selects misspelled words before opening its suggestions. The
+        # resulting AsyncCallback must not show a dialog or restore editor focus.
+        # Keep suppression through release/correction notifications; only fresh
+        # document input resumes it, since a menu may stay open indefinitely.
+        self._context_menu_ctrl = ctrl
+        previous = self._syncing_ui
+        self._syncing_ui = True
+        try:
+            self._hide()
+        finally:
+            self._syncing_ui = previous
+
+    def _document_mouse_event(self, ctrl, event, released):
+        from com.sun.star.awt.MouseButton import LEFT, RIGHT
+        if event.Buttons & RIGHT or getattr(event, "PopupTrigger", False):
+            self._suspend_for_context_menu(ctrl)
+            return
+        if not self._cfg.get("enabled"):
+            if self._manual_visible:
+                self._hide()
+            return
+        # Window listeners can report Buttons=0 on release. Accept that only
+        # for a left-button gesture we actually observed starting.
+        if not (event.Buttons & LEFT) and not (released and self._document_mouse_down):
+            return
+        if not released:
+            self._context_menu_ctrl = None
+        elif self._context_menu_ctrl == ctrl:
             return
         self._document_mouse_down = not released
         self.mouse_pos = self._cursor_screen_point(event)
@@ -1109,9 +1179,13 @@ class MiniToolbarExtension(
             log(f"POS input released={released} mouse={self._fmt_pt(self.mouse_pos)}")
 
     def _document_view_changed(self, ctrl):
-        if self._busy or not self._cfg.get("enabled"):
+        if self._busy or self._context_menu_ctrl == ctrl:
             return
         if ctrl.getFrame() != self.last_frame:
+            return
+        if not self._cfg.get("enabled"):
+            if self._manual_visible:
+                self._hide()
             return
         self._placement_bounds = None
         self._a11y_cache = None
@@ -1120,6 +1194,8 @@ class MiniToolbarExtension(
         self._queue_selection_update(ctrl)
 
     def _queue_selection_update(self, ctrl):
+        if ctrl is not None and self._context_menu_ctrl == ctrl:
+            return
         self._pending_selection_ctrl = ctrl
         if self._selection_callback_pending:
             return
@@ -1138,7 +1214,8 @@ class MiniToolbarExtension(
         ctrl = self._pending_selection_ctrl
         self._pending_selection_ctrl = None
         try:
-            if ctrl is None or self._busy or self._document_mouse_down or not self._cfg.get("enabled"):
+            if (ctrl is None or self._busy or self._document_mouse_down
+                    or self._context_menu_ctrl == ctrl or not self._cfg.get("enabled")):
                 return
             # A queued event can outlive focus changes or document disposal.
             current = self._get_desktop().getCurrentComponent()
@@ -1146,6 +1223,7 @@ class MiniToolbarExtension(
                 return
             self._hide_color_popup()
             self._hide_align_popup()
+            self.font_picker.hide()
             sel, selected = self._get_text_selection(ctrl)
             if sel and selected:
                 self._show_toolbar(ctrl)
@@ -1169,20 +1247,10 @@ class MiniToolbarExtension(
             return
         if self._is_toolbar_source(event.Source) or self._is_combo_source(event.Source):
             return
-        if not self._cfg.get("enabled"):
-            return
         try:
-            self.mouse_pos = self._cursor_screen_point(event)
-            self.mouse_at = time.monotonic()
-            if DEBUG_LOGGING:
-                log("POS mouseReleased "
-                    f"src={self._source_name(event.Source)} "
-                    f"local=({getattr(event, 'X', '?')},{getattr(event, 'Y', '?')}) "
-                    f"screen={self._fmt_pt(self.mouse_pos)} "
-                    f"via={self._last_cursor_source}")
             ctrl = self._get_ctrl()
             if ctrl:
-                self._queue_selection_update(ctrl)
+                self._document_mouse_event(ctrl, event, released=True)
         except:
             pass
 
@@ -1203,23 +1271,12 @@ class MiniToolbarExtension(
                 self._pressed_btn_name = None
             self._start_drag(event)
             return
-        if not self._cfg.get("enabled"):
-            return
-        self._pending_selection_ctrl = None
-        self._a11y_cache = None
         try:
-            self.mouse_pos = self._cursor_screen_point(event)
-            self.mouse_at = time.monotonic()
-            if DEBUG_LOGGING:
-                log("POS mousePressed "
-                    f"src={self._source_name(event.Source)} "
-                    f"local=({getattr(event, 'X', '?')},{getattr(event, 'Y', '?')}) "
-                    f"screen={self._fmt_pt(self.mouse_pos)} "
-                    f"via={self._last_cursor_source}")
+            ctrl = self._get_ctrl()
+            if ctrl:
+                self._document_mouse_event(ctrl, event, released=False)
         except:
             pass
-        self._hide()
-        self._hide_color_popup()
 
     def mouseEntered(self, event):
         self._hovered_button = self._source_name(event.Source)
@@ -1248,19 +1305,35 @@ class MiniToolbarExtension(
 
     # ── XKeyListener ────────────────────────────────────────────────
     def keyPressed(self, event):
+        self._handle_key_press(event)
+
+    def _handle_key_press(self, event, ctrl=None):
         try:
-            from com.sun.star.awt.Key import ESCAPE, RETURN, SPACE
+            from com.sun.star.awt.Key import ESCAPE, RETURN, SPACE, CONTEXTMENU, F10
+            from com.sun.star.awt.KeyModifier import SHIFT
             name = ""
             try:
                 name = event.Source.getModel().Name
             except Exception:
                 pass
             toolbar_source = self._is_toolbar_source(event.Source) or self._is_combo_source(event.Source)
+            if name == "FontCombo":
+                from com.sun.star.awt.Key import DOWN, F4
+                if event.KeyCode in (DOWN, F4):
+                    self.font_picker.show()
+                    return
             popup_source = name in ("ResetColor", "Lft", "Ctr", "Rgt", "Jst") or name in {
                 f"c{i}" for i in range(len(COLOR_PALETTE))}
-            if not toolbar_source:
+            if not toolbar_source and not popup_source:
+                self._document_mouse_down = False
                 self.mouse_at = 0
                 self._a11y_cache = None
+                if event.KeyCode == CONTEXTMENU or (
+                        event.KeyCode == F10 and getattr(event, "Modifiers", 0) == SHIFT):
+                    self._suspend_for_context_menu(ctrl if ctrl is not None else self._get_ctrl())
+                    return
+                if event.KeyCode != ESCAPE:
+                    self._context_menu_ctrl = None
             if event.KeyCode == ESCAPE:
                 self._pending_selection_ctrl = None
                 # Do not commit a partially typed value when cancelling.
@@ -1273,6 +1346,13 @@ class MiniToolbarExtension(
                 finally:
                     self._syncing_ui = previous
                 return
+            if name.startswith("c") and name[1:].isdigit() and self.color_popup:
+                from com.sun.star.awt.Key import LEFT, RIGHT, UP, DOWN
+                step = {LEFT: -1, RIGHT: 1, UP: -CPOP_COLS, DOWN: CPOP_COLS}.get(event.KeyCode)
+                if step is not None:
+                    index = (int(name[1:]) + step) % len(COLOR_PALETTE)
+                    self.color_popup.getControl(f"c{index}").setFocus()
+                    return
             if event.KeyCode in (RETURN, SPACE) and name in self._btn_commands:
                 self._on_btn_click(self._btn_commands[name])
                 return
@@ -1298,6 +1378,7 @@ class MiniToolbarExtension(
             self._drag_start_dialog = Point(pos[0], pos[1])
             self._hide_color_popup()
             self._hide_align_popup()
+            self.font_picker.hide()
         except:
             self._dragging = False
 
@@ -1328,7 +1409,7 @@ class MiniToolbarExtension(
         try:
             model = source.getModel()
             name = getattr(model, "Name", "")
-            return name in ("FontCombo", "SizeCombo")
+            return name in ("FontCombo", "FontDrop", "SizeCombo")
         except:
             return False
 
@@ -1594,13 +1675,15 @@ class MiniToolbarExtension(
                 return
             sw, sh = self._scr_w(), self._scr_h()
             target = self._clamp(target, frame, sw, sh, avoid_selection=True)
-            self._position_dialog(self.dialog, target, sw, sh)
             visible = self.dialog.isVisible()
+            if not visible or not self._chrome_done:
+                self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
+            self._position_dialog(self.dialog, target, sw, sh)
             if not visible:
                 self.dialog.setVisible(True)
-            if not self._chrome_done:
-                self._remove_chrome("MiniToolbar", sw, sh)
-                self._chrome_done = True
+                # VCL can refresh native styles while showing a reused peer.
+                # Reapply its frame without activating it or dismissing menus.
+                self._chrome_done = self._remove_chrome(self.dialog, sw, sh)
                 self._position_dialog(self.dialog, target, sw, sh)
             if not visible:
                 frame.getComponentWindow().setFocus()
@@ -2128,19 +2211,16 @@ class MiniToolbarExtension(
         self.dialog.setModel(model)
 
         # Font combo
-        cm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
+        cm = model.createInstance("com.sun.star.awt.UnoControlEditModel")
         cm.Name = "FontCombo"
         cm.PositionX = PAD
         cm.PositionY = YY
-        cm.Width = CW
+        cm.Width = CW - 10
         cm.Height = CH
         cm.FontHeight = FH
         cm.Border = 0
-        cm.Dropdown = True
-        cm.LineCount = 12
         cm.TabIndex = 0
         cm.Tabstop = True
-        cm.StringItemList = tuple(self._get_fonts())
         try:
             cm.BackgroundColor = theme["input_bg"]
             cm.TextColor = theme["input_text"]
@@ -2148,6 +2228,14 @@ class MiniToolbarExtension(
         except:
             pass
         model.insertByName("FontCombo", cm)
+        drop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
+        drop.Name, drop.Label = "FontDrop", "▾"
+        drop.PositionX, drop.PositionY = PAD + CW - 10, YY
+        drop.Width, drop.Height = 10, CH
+        drop.Tabstop = False
+        drop.BackgroundColor, drop.TextColor = theme["input_bg"], theme["input_text"]
+        drop.HelpText = self._tr("font_name")
+        model.insertByName("FontDrop", drop)
 
         # Font Size combo
         csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
@@ -2183,9 +2271,11 @@ class MiniToolbarExtension(
             ("Sup",  "x\u00B2", ".uno:SuperScript", False),
             ("Sub",  "x\u2082", ".uno:SubScript", False),
             ("Align", "|\u2261", "color:align", False),  # Proposta A: |≡
+            ("Bullets", "• ≡", ".uno:DefaultBullet", False),
             ("Fcol", "A\u0332", "color:font",  False),
             ("Hlit", "ab",      "color:highlight", False),
             ("Clr",  "\u2715",  ".uno:ResetAttributes", False),
+            ("More", "\u2026", "menu:more", False),
         ]
         x = PAD + CW + GAP + CSW + GAP
         for name, label, cmd, bold in btns:
@@ -2203,20 +2293,17 @@ class MiniToolbarExtension(
         tk = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", self.ctx)
         self.dialog.createPeer(tk, None)
         self._dialog_theme_name = theme_name
-        self._style_button_peers(self.dialog, [item[0] for item in btns])
+        self._style_button_peers(self.dialog, ["FontDrop"] + [item[0] for item in btns])
 
         # Font combo listeners
         cc = self.dialog.getControl("FontCombo")
-        il = IL(lambda e: self._on_font_changed())
-        self._lsnr.append(il)
-        cc.addItemListener(il)
-        al = AL(lambda e: self._on_font_changed())
+        # Font names typed in the field are committed with Enter. Opening the
+        # preview list must never apply an incomplete name on focus loss.
+        al = AL(lambda e: self.font_picker.show())
         self._lsnr.append(al)
-        cc.addActionListener(al)
-        f_fl = FL(lambda e: self._on_font_changed())
-        self._lsnr.append(f_fl)
-        cc.addFocusListener(f_fl)
+        self.dialog.getControl("FontDrop").addActionListener(al)
         cc.addKeyListener(self)
+        cc.addFocusListener(self.font_picker)
 
         # Font Size combo listeners
         sc = self.dialog.getControl("SizeCombo")
@@ -2230,6 +2317,7 @@ class MiniToolbarExtension(
         self._lsnr.append(s_fl)
         sc.addFocusListener(s_fl)
         sc.addKeyListener(self)
+        sc.addFocusListener(self.font_picker)
 
         # Button commands mapping (for custom click detection via mousePressed+mouseReleased)
         for name, label, cmd, bold in btns:
@@ -2306,6 +2394,7 @@ class MiniToolbarExtension(
             self._update_font_combo(ctrl, values)
             self._update_size_combo(ctrl, values)
             self._update_button_states(ctrl, values)
+            self.actions.decorate_tooltips(ctrl)
         except Exception:
             log(f"State refresh err: {traceback.format_exc()}")
 
@@ -2401,7 +2490,9 @@ class MiniToolbarExtension(
         }
         try:
             tooltip_key = tooltips.get(name)
-            btn.HelpText = self._tr(tooltip_key) if tooltip_key else ""
+            btn.HelpText = (self.actions.label(".uno:DefaultBullet") if name == "Bullets"
+                            else self.actions.tr("more") if name == "More"
+                            else self._tr(tooltip_key) if tooltip_key else "")
         except:
             pass
         model.insertByName(name, btn)
@@ -2494,7 +2585,10 @@ class MiniToolbarExtension(
         control.addKeyListener(self)
 
     def _on_btn_click(self, cmd):
-        if cmd == "color:align":
+        self.font_picker.hide()
+        if cmd == "menu:more":
+            self.actions.show()
+        elif cmd == "color:align":
             self._show_align_popup()
         elif cmd == "color:font":
             self._show_color_popup("font")
@@ -2513,6 +2607,14 @@ class MiniToolbarExtension(
         if values is None:
             values = self._read_format_values(ctrl.getViewCursor(), FORMAT_PROPERTIES)
         theme = self._theme()
+        bullets = self.dialog.getControl("Bullets")
+        if bullets:
+            state = self.actions.state(ctrl, ".uno:DefaultBullet")
+            active = state.state is True
+            self._set_model_values(bullets.getModel(), {"Enabled": bool(state.enabled),
+                "HelpText": self.actions.label(".uno:DefaultBullet")})
+            self._button_visuals["Bullets"] = ("Bullets", active, None)
+            self._paint_button("Bullets")
         posture = values.get("CharPosture")
         states = {
             "Bold": ("CharWeight", (values.get("CharWeight") or 0) > 110, "bold"),
@@ -2573,6 +2675,7 @@ class MiniToolbarExtension(
                 pass
 
     def _show_align_popup(self):
+        self.font_picker.hide()
         self._hide_color_popup()
         self._ensure_align_popup()
         
@@ -2692,7 +2795,7 @@ class MiniToolbarExtension(
         fx, fy = self._get_scale_factors()
         scr_pw = int(pw * fx)
         scr_ph = int(ph * fy)
-        self._remove_chrome("AlignPick", scr_pw, scr_ph)
+        self._remove_chrome(popup, scr_pw, scr_ph)
 
     # ── Font change ─────────────────────────────────────────────────
     def _on_font_changed(self):
@@ -2752,6 +2855,7 @@ class MiniToolbarExtension(
         self._set_combo_value("SizeCombo", f"{size:g}" if valid else "", "font_size", not valid)
 
     def _show_color_popup(self, mode):
+        self.font_picker.hide()
         self._hide_align_popup()
         self.color_mode = mode
         self._ensure_color_popup()
@@ -2913,58 +3017,87 @@ class MiniToolbarExtension(
         fx, fy = self._get_scale_factors()
         scr_pw = int(pw * fx)
         scr_ph = int(ph * fy)
-        self._remove_chrome("ColorPick", scr_pw, scr_ph)
+        self._remove_chrome(popup, scr_pw, scr_ph)
 
     # ── Remove chrome (Win32) ───────────────────────────────────────
-    def _remove_chrome(self, title, w, h):
+    def _remove_chrome(self, dialog, w, h):
         if not sys.platform.startswith("win"):
-            return
+            return True
+        handle = self._get_handle(dialog)
+        if not handle:
+            return False
         try:
             import ctypes
             from ctypes import wintypes
             u32 = ctypes.windll.user32
-            pid = os.getpid()
-            found = []
-            CB = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-
-            def ep(hwnd, lp):
-                ln = u32.GetWindowTextLengthW(hwnd)
-                if ln <= 0:
-                    return True
-                buf = ctypes.create_unicode_buffer(ln + 1)
-                u32.GetWindowTextW(hwnd, buf, ln + 1)
-                if buf.value != title:
-                    return True
-                p = wintypes.DWORD()
-                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
-                if int(p.value) == pid:
-                    found.append(hwnd)
-                return True
-
-            u32.EnumWindows(CB(ep), 0)
+            hwnd = wintypes.HWND(handle)
+            # Use this dialog's peer, including while hidden. Title searches can
+            # miss a not-yet-visible peer or affect another dialog with that name.
+            u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            u32.GetWindowLongW.restype = wintypes.LONG
+            u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+            u32.SetWindowLongW.restype = wintypes.LONG
+            u32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, wintypes.UINT]
+            u32.SetWindowPos.restype = wintypes.BOOL
             RM = 0x00C00000 | 0x00080000 | 0x00040000 | 0x00020000 | 0x00010000
-            FL = 0x0002 | 0x0004 | 0x0020
-            for hwnd in found:
-                st = u32.GetWindowLongW(hwnd, -16)
-                ns = st & ~RM
-                if ns != st:
-                    u32.SetWindowLongW(hwnd, -16, ns)
-                    u32.SetWindowPos(hwnd, 0, 0, 0, w, h, FL)
-                # Clip the floating surface, leaving all native controls intact.
+            st = u32.GetWindowLongW(hwnd, -16)
+            ns = st & ~RM
+            if ns != st:
+                u32.SetWindowLongW(hwnd, -16, ns)
+            # No activation or z-order change when recalculating the frame.
+            FL = 0x0002 | 0x0004 | 0x0010 | 0x0020
+            if not u32.SetWindowPos(hwnd, None, 0, 0, w, h, FL):
+                return False
+
+            dwm = ctypes.windll.dwmapi
+            dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                                 ctypes.c_void_p, wintypes.DWORD]
+            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+            # Explicit non-client rendering keeps the shadow on a borderless
+            # window even after Writer regains focus (DWMWA_NCRENDERING_POLICY).
+            policy = ctypes.c_int(2)  # DWMNCRP_ENABLED
+            if dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy)) < 0:
+                return False
+
+            class MARGINS(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
+            dwm.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.POINTER(MARGINS)]
+            dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+            margins = MARGINS(1, 1, 1, 1)
+            if dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins)) < 0:
+                return False
+
+            corner = ctypes.c_int(2)  # DWMWCP_ROUND, Windows 11+
+            native_corners = dwm.DwmSetWindowAttribute(
+                hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner)) >= 0
+            u32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+            u32.SetWindowRgn.restype = ctypes.c_int
+            if native_corners:
+                # A custom window region prevents DWM's rounded frame/shadow.
+                u32.SetWindowRgn(hwnd, None, True)
+            else:
+                # Retain the existing rounded outline on older Windows.
                 gdi = ctypes.windll.gdi32
                 gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
                 gdi.CreateRoundRectRgn.restype = wintypes.HANDLE
-                u32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
                 gdi.DeleteObject.argtypes = [wintypes.HANDLE]
                 radius = max(12, min(24, h // 2))
                 region = gdi.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
-                if region and not u32.SetWindowRgn(hwnd, region, True):
+                if not region:
+                    return False
+                if not u32.SetWindowRgn(hwnd, region, True):
                     gdi.DeleteObject(region)
-        except:
-            pass
+                    return False
+            return True
+        except Exception:
+            if DEBUG_LOGGING:
+                log(f"Chrome err: {traceback.format_exc()}")
+            return False
 
     # ── Command dispatch ────────────────────────────────────────────
-    def _dispatch_cmd(self, cmd):
+    def _dispatch_cmd(self, cmd, args=(), ctrl=None):
         previous = self._busy
         try:
             self._busy = True
@@ -2973,15 +3106,20 @@ class MiniToolbarExtension(
                 disp = self.ctx.ServiceManager.createInstanceWithContext(
                     "com.sun.star.frame.DispatchHelper", self.ctx)
                 self._dispatch_helper = disp
-            ctrl = self._get_ctrl()
+            ctrl = ctrl or self._get_ctrl()
             if ctrl:
-                disp.executeDispatch(ctrl.getFrame(), cmd, "", 0, ())
+                disp.executeDispatch(ctrl.getFrame(), cmd, "", 0, args)
+                return True
+            return False
         except Exception:
             log(f"Cmd err {cmd}: {traceback.format_exc()}")
+            return False
         finally:
             self._busy = previous
 
     def _hide(self):
+        self._manual_visible = False
+        self.font_picker.hide()
         if self.dialog:
             self.dialog.setVisible(False)
         self._hide_color_popup()

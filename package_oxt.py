@@ -6,7 +6,7 @@ from pathlib import Path
 def main():
     base = Path(__file__).resolve().parent
     src_dir = base / "mini_toolbar_extension"
-    dest_oxt = base / "MiniToolbar.oxt"
+    dest_oxt = base / "website" / "MiniToolbar.oxt"
     
     print(f"Packaging '{src_dir}' into '{dest_oxt}'...")
     package(src_dir, dest_oxt)
@@ -15,8 +15,20 @@ def main():
 
 def package(src_dir, dest_oxt):
     src_dir, dest_oxt = Path(src_dir), Path(dest_oxt)
-    for name in ("META-INF/manifest.xml", "description.xml", "pythonpath/MiniToolbarService.py",
-                 "pythonpath/MiniToolbarGeometry.py", "pythonpath/MiniToolbarVisuals.py"):
+    required = (
+        "META-INF/manifest.xml",
+        "description.xml",
+        "Addons.xcu",
+        "Commands.xcu",
+        "Jobs.xcu",
+        "ProtocolHandler.xcu",
+        "pythonpath/MiniToolbarService.py",
+        "pythonpath/MiniToolbarGeometry.py",
+        "pythonpath/MiniToolbarVisuals.py",
+        "pythonpath/MiniToolbarActions.py",
+        "pythonpath/MiniToolbarFonts.py",
+    )
+    for name in required:
         if not (src_dir / name).is_file():
             raise FileNotFoundError(src_dir / name)
     fd, temporary = tempfile.mkstemp(suffix=".oxt.tmp", dir=dest_oxt.parent)

@@ -9,6 +9,33 @@
           <value xml:lang="es">Ravi Mini Toolbar</value>
         </prop>
         <node oor:name="Submenu">
+          <node oor:name="focusToolbar" oor:op="replace">
+            <prop oor:name="Title" oor:type="xs:string">
+              <value xml:lang="en-US">Open / focus toolbar</value>
+              <value xml:lang="pt-BR">Abrir / focar barra</value>
+            </prop>
+            <prop oor:name="URL" oor:type="xs:string"><value>org.ravic.minitoolbar.extension:FocusToolbar</value></prop>
+            <prop oor:name="Target" oor:type="xs:string"><value>_self</value></prop>
+            <prop oor:name="Context" oor:type="xs:string"><value>com.sun.star.text.TextDocument</value></prop>
+          </node>
+          <node oor:name="moreActions" oor:op="replace">
+            <prop oor:name="Title" oor:type="xs:string">
+              <value xml:lang="en-US">More actions</value>
+              <value xml:lang="pt-BR">Mais ações</value>
+            </prop>
+            <prop oor:name="URL" oor:type="xs:string"><value>org.ravic.minitoolbar.extension:MoreActions</value></prop>
+            <prop oor:name="Target" oor:type="xs:string"><value>_self</value></prop>
+            <prop oor:name="Context" oor:type="xs:string"><value>com.sun.star.text.TextDocument</value></prop>
+          </node>
+          <node oor:name="configureShortcuts" oor:op="replace">
+            <prop oor:name="Title" oor:type="xs:string">
+              <value xml:lang="en-US">Configure shortcuts…</value>
+              <value xml:lang="pt-BR">Configurar atalhos…</value>
+            </prop>
+            <prop oor:name="URL" oor:type="xs:string"><value>org.ravic.minitoolbar.extension:ConfigureShortcuts</value></prop>
+            <prop oor:name="Target" oor:type="xs:string"><value>_self</value></prop>
+            <prop oor:name="Context" oor:type="xs:string"><value>com.sun.star.text.TextDocument</value></prop>
+          </node>
           <node oor:name="m1" oor:op="replace">
             <prop oor:name="Title" oor:type="xs:string">
               <value xml:lang="en-US">Ravi Mini Toolbar</value>

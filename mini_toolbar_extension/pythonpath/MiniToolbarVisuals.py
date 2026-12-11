@@ -5,6 +5,8 @@ generated in memory so installed extensions need no writable asset directory.
 """
 
 PATHS = {
+    "Bullets": '<path d="M9 5h12M9 12h12M9 19h12"/><circle cx="3" cy="5" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="3" cy="19" r="1.2"/>',
+    "More": '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
     "Down": '<path d="M3 17 7.5 6 12 17M4.5 13h6M16 12h5"/>',
     "Up": '<path d="M3 17 7.5 6 12 17M4.5 13h6M16 12h5M18.5 9.5v5"/>',
     "Bold": '<path stroke-width="2.4" d="M7 5h6a3.5 3.5 0 0 1 0 7H7m0-7v14h6.5a3.5 3.5 0 0 0 0-7"/>',

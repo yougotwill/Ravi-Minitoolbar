@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:component-data xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" oor:name="WriterCommands" oor:package="org.openoffice.Office.UI">
+  <node oor:name="UserInterface">
+    <node oor:name="Commands">
+      <node oor:name="org.ravic.minitoolbar.extension:FocusToolbar" oor:op="replace">
+        <prop oor:name="Label"><value xml:lang="en-US">Mini ToolBar: Open / focus toolbar</value><value xml:lang="pt-BR">Mini ToolBar: Abrir / focar barra</value></prop>
+      </node>
+      <node oor:name="org.ravic.minitoolbar.extension:MoreActions" oor:op="replace">
+        <prop oor:name="Label"><value xml:lang="en-US">Mini ToolBar: More actions</value><value xml:lang="pt-BR">Mini ToolBar: Mais ações</value></prop>
+      </node>
+      <node oor:name="org.ravic.minitoolbar.extension:ToggleAutomatic" oor:op="replace">
+        <prop oor:name="Label"><value xml:lang="en-US">Mini ToolBar: Toggle automatic toolbar</value><value xml:lang="pt-BR">Mini ToolBar: Alternar barra automática</value></prop>
+      </node>
+    </node>
+  </node>
+</oor:component-data>

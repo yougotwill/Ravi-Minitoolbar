@@ -17,8 +17,10 @@ class PackagingTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         assert self.root.is_relative_to(Path(tempfile.gettempdir()).resolve())
         self.src = self.root / 'extension'
-        for name in ('META-INF/manifest.xml', 'description.xml', 'pythonpath/MiniToolbarService.py',
+        for name in ('META-INF/manifest.xml', 'description.xml', 'Addons.xcu', 'Commands.xcu',
+                     'Jobs.xcu', 'ProtocolHandler.xcu', 'pythonpath/MiniToolbarService.py',
                      'pythonpath/MiniToolbarGeometry.py', 'pythonpath/MiniToolbarVisuals.py',
+                     'pythonpath/MiniToolbarActions.py', 'pythonpath/MiniToolbarFonts.py',
                      'pythonpath/__pycache__/bad.pyc'):
             file = self.src / name
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -49,6 +51,13 @@ class PackagingTests(unittest.TestCase):
     def test_missing_geometry_preserves_previous_package(self):
         self.dest.write_bytes(b'previous valid package')
         (self.src / 'pythonpath/MiniToolbarGeometry.py').unlink()
+        with self.assertRaises(FileNotFoundError):
+            package_oxt.package(self.src, self.dest)
+        self.assertEqual(self.dest.read_bytes(), b'previous valid package')
+
+    def test_missing_actions_module_preserves_previous_package(self):
+        self.dest.write_bytes(b'previous valid package')
+        (self.src / 'pythonpath/MiniToolbarActions.py').unlink()
         with self.assertRaises(FileNotFoundError):
             package_oxt.package(self.src, self.dest)
         self.assertEqual(self.dest.read_bytes(), b'previous valid package')
