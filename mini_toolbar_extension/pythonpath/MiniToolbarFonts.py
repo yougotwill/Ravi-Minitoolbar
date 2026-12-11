@@ -394,8 +394,11 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
     def _set_placeholder(self, showing):
         """Show or clear the emulated placeholder (UNO Edit has none).
 
-        The hint text and its subdued colour are written under the
-        rendering guard, so textChanged never treats them as a query.
+        Real placeholder semantics (HTML, the web simulator): the hint is
+        visible whenever the field is empty, focused or not; it leaves on
+        typing and returns when the text is emptied again. The hint and
+        its subdued colour are written under the rendering guard, so
+        textChanged never treats them as a query.
         """
         self.rendering = True
         try:
@@ -425,7 +428,8 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             model.insertByName(name, item)
 
         # The search hint is not a label: an emulated placeholder lives in
-        # the field itself (see _set_placeholder), like the web simulator.
+        # the field itself (see _set_placeholder), visible whenever the
+        # field is empty — like the web simulator, it leaves only on typing.
         add("Edit", "FontSearch", 5, 5, 180, 16 if sys.platform == "darwin" else 14,
             Border=0, TabIndex=0, Tabstop=True,
             FontHeight=self.fh(9), BackgroundColor=theme["input_bg"], TextColor=theme["input_text"],
@@ -451,7 +455,6 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             search = dialog.getControl("FontSearch")
             search.addTextListener(self)
             search.addKeyListener(self)
-            search.addFocusListener(self)
             try:
                 search.getPeer().setProperty("AccessibleName", self.tr(0))
             except Exception:
@@ -665,10 +668,21 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
         text = event.Source.getText()
         if self.placeholder and text == self.tr(0):
             return  # the emulated placeholder is never a query
+        if not text:
+            # Emptied by user deletion: the placeholder returns.
+            self._set_placeholder(True)
+            return
         self.filter_fonts(text)
 
     def keyPressed(self, event):
         from com.sun.star.awt.Key import UP, DOWN, PAGEUP, PAGEDOWN, RETURN, ESCAPE, SPACE, F4
+        # The placeholder leaves only when the user types. keyPressed
+        # fires before the character inserts, so clearing here drops the
+        # first typed char into an empty, normal-coloured field (paste is
+        # covered too: keyPressed fires for Cmd+V). Clicking into the
+        # field clears nothing — the focus path is HTML semantics.
+        if event.Source.getModel().Name == "FontSearch" and self.placeholder:
+            self._set_placeholder(False)
         key = event.KeyCode
         if key in (ESCAPE, F4):
             self.hide()
@@ -686,12 +700,9 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
 
     def focusGained(self, event):
         name = event.Source.getModel().Name
-        if name == "FontSearch":
-            # Focus with the placeholder showing clears it and restores
-            # the real input colour, ready for typing.
-            if self.placeholder:
-                self._set_placeholder(False)
-        elif name.startswith("FontRow"):
+        # FontSearch is deliberately not handled: the placeholder survives
+        # focus (only typing clears it) — the picker auto-focuses search.
+        if name.startswith("FontRow"):
             self.active = self.top + int(name.removeprefix("FontRow"))
             if not self.rendering:
                 self.render()
@@ -699,10 +710,7 @@ class FontPicker(unohelper.Base, XMouseListener, XAdjustmentListener, XKeyListen
             self.hide()
 
     def focusLost(self, event):
-        name = event.Source.getModel().Name
-        # Losing focus with an empty field restores the placeholder.
-        if name == "FontSearch" and self.dialog and not event.Source.getText():
-            self._set_placeholder(True)
+        pass
 
     def disposing(self, event):
         pass
