@@ -132,6 +132,12 @@ COMMON_FONTS = [
     "Trebuchet MS", "Verdana",
 ]
 
+COMMON_SIZES = [
+    "6", "7", "8", "9", "10", "10.5", "11", "12", "13", "14", "15",
+    "16", "18", "20", "22", "24", "26", "28", "32", "36", "40", "44",
+    "48", "54", "60", "66", "72", "80", "96",
+]
+
 # Palette sourced from website/simulator.css (the #simulator variables
 # plus the .sim-light overrides) — the demo is the product's public
 # face; keep the two in sync.
@@ -614,7 +620,6 @@ class MiniToolbarExtension(
         self._status_listeners = {}
         self.actions = _actions.Actions(self)
         self.font_picker = _fonts.FontPicker(self)
-        self.size_picker = _fonts.SizePicker(self)
         self._manual_visible = False
         log("--- MiniToolbar performance/selection update ---")
 
@@ -1013,7 +1018,6 @@ class MiniToolbarExtension(
         self._syncing_ui = True
         self._hide()
         self.font_picker.hide(dispose=True)
-        self.size_picker.hide(dispose=True)
         self._hide_color_popup(dispose=True)
         self._hide_align_popup(dispose=True)
         if self.dialog:
@@ -1247,7 +1251,6 @@ class MiniToolbarExtension(
             self._hide_color_popup()
             self._hide_align_popup()
             self.font_picker.hide()
-            self.size_picker.hide()
             sel, selected = self._get_text_selection(ctrl)
             if sel and selected:
                 self._show_toolbar(ctrl)
@@ -1346,11 +1349,6 @@ class MiniToolbarExtension(
                 if event.KeyCode in (DOWN, F4):
                     self.font_picker.show()
                     return
-            if name == "SizeCombo":
-                from com.sun.star.awt.Key import DOWN, F4
-                if event.KeyCode in (DOWN, F4):
-                    self.size_picker.show()
-                    return
             popup_source = name in ("ResetColor", "Lft", "Ctr", "Rgt", "Jst") or name in {
                 f"c{i}" for i in range(len(COLOR_PALETTE))}
             if not toolbar_source and not popup_source:
@@ -1408,7 +1406,6 @@ class MiniToolbarExtension(
             self._hide_color_popup()
             self._hide_align_popup()
             self.font_picker.hide()
-            self.size_picker.hide()
         except:
             self._dragging = False
 
@@ -1439,7 +1436,7 @@ class MiniToolbarExtension(
         try:
             model = source.getModel()
             name = getattr(model, "Name", "")
-            return name in ("FontCombo", "FontDrop", "SizeCombo", "SizeDrop")
+            return name in ("FontCombo", "FontDrop", "SizeCombo")
         except:
             return False
 
@@ -2337,23 +2334,24 @@ class MiniToolbarExtension(
         drop.HelpText = self._tr("font_name")
         model.insertByName("FontDrop", drop)
 
-        # Font Size field: an Edit plus a themed drop button, mirroring the
-        # family field — the native combo's OS-drawn arrow washed out on
-        # the white background. The popup list is SizePicker's job.
-        csm = model.createInstance("com.sun.star.awt.UnoControlEditModel")
+        # Font Size combo
+        csm = model.createInstance("com.sun.star.awt.UnoControlComboBoxModel")
         csm.Name = "SizeCombo"
         csm.PositionX = PAD + CW + GAP
         csm.PositionY = YY
-        csm.Width = CSW - 10
+        csm.Width = CSW
         csm.Height = CH
         csm.FontHeight = FH
-        csm.Border = 0
-        csm.TabIndex = 1
-        csm.Tabstop = True
         try:
             csm.VerticalAlign = 1  # com.sun.star.awt.VerticalAlignment.CENTER
         except Exception:
             pass  # not supported on this control model
+        csm.Border = 0
+        csm.Dropdown = True
+        csm.LineCount = 12
+        csm.TabIndex = 1
+        csm.Tabstop = True
+        csm.StringItemList = tuple(COMMON_SIZES)
         try:
             csm.BackgroundColor = theme["input_bg"]
             csm.TextColor = theme["input_text"]
@@ -2361,14 +2359,6 @@ class MiniToolbarExtension(
         except:
             pass
         model.insertByName("SizeCombo", csm)
-        sdrop = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
-        sdrop.Name, sdrop.Label = "SizeDrop", "▾"
-        sdrop.PositionX, sdrop.PositionY = PAD + CW + GAP + CSW - 10, YY
-        sdrop.Width, sdrop.Height = 10, CH
-        sdrop.Tabstop = False
-        sdrop.BackgroundColor, sdrop.TextColor = theme["input_bg"], theme["input_text"]
-        sdrop.HelpText = self._tr("font_size")
-        model.insertByName("SizeDrop", sdrop)
 
         # Button definitions: (name, label, cmd_or_action, bold)
         # Labels remain as a fallback if the graphic provider is unavailable.
@@ -2404,7 +2394,7 @@ class MiniToolbarExtension(
         tk = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", self.ctx)
         self.dialog.createPeer(tk, None)
         self._dialog_theme_name = theme_name
-        self._style_button_peers(self.dialog, ["FontDrop", "SizeDrop"] + [item[0] for item in btns])
+        self._style_button_peers(self.dialog, ["FontDrop"] + [item[0] for item in btns])
 
         # Font combo listeners
         cc = self.dialog.getControl("FontCombo")
@@ -2415,21 +2405,20 @@ class MiniToolbarExtension(
         self.dialog.getControl("FontDrop").addActionListener(al)
         cc.addKeyListener(self)
         cc.addFocusListener(self.font_picker)
-        cc.addFocusListener(self.size_picker)
 
-        # Font Size field listeners: focus loss commits a typed size (the
-        # Return path is in _handle_key_press); the drop button opens the
-        # size popup. No item/action listeners — the Edit has no list.
+        # Font Size combo listeners
         sc = self.dialog.getControl("SizeCombo")
+        sil = IL(lambda e: self._on_size_changed())
+        self._lsnr.append(sil)
+        sc.addItemListener(sil)
+        sal = AL(lambda e: self._on_size_changed())
+        self._lsnr.append(sal)
+        sc.addActionListener(sal)
         s_fl = FL(lambda e: self._on_size_changed())
         self._lsnr.append(s_fl)
         sc.addFocusListener(s_fl)
         sc.addKeyListener(self)
         sc.addFocusListener(self.font_picker)
-        sc.addFocusListener(self.size_picker)
-        sd_al = AL(lambda e: self.size_picker.show())
-        self._lsnr.append(sd_al)
-        self.dialog.getControl("SizeDrop").addActionListener(sd_al)
 
         # Button commands mapping (for custom click detection via mousePressed+mouseReleased)
         for name, label, cmd, bold in btns:
@@ -2698,7 +2687,6 @@ class MiniToolbarExtension(
 
     def _on_btn_click(self, cmd):
         self.font_picker.hide()
-        self.size_picker.hide()
         if cmd == "menu:more":
             self.actions.show()
         elif cmd == "color:align":
@@ -2789,7 +2777,6 @@ class MiniToolbarExtension(
 
     def _show_align_popup(self):
         self.font_picker.hide()
-        self.size_picker.hide()
         self._hide_color_popup()
         self._ensure_align_popup()
         
@@ -2979,7 +2966,6 @@ class MiniToolbarExtension(
 
     def _show_color_popup(self, mode):
         self.font_picker.hide()
-        self.size_picker.hide()
         self._hide_align_popup()
         self.color_mode = mode
         self._ensure_color_popup()
@@ -3422,7 +3408,6 @@ class MiniToolbarExtension(
     def _hide(self):
         self._manual_visible = False
         self.font_picker.hide()
-        self.size_picker.hide()
         if self.dialog:
             self.dialog.setVisible(False)
         self._hide_color_popup()
